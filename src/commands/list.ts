@@ -17,14 +17,20 @@ import {
 } from '../scm/factory.js';
 import { defaultIncluded, type RepoListing } from '../scm/types.js';
 import { writeListCsv, type RepoListRow } from '../reporting/csv.js';
+import { parseIgnoredRepos, parseRepoList, selectListRows } from '../filtering/repos.js';
 
 export interface ListCommandOptions {
   scope?: string;
   token?: string;
+  /** Comma-separated owner/repo allow-list. */
+  repos?: string;
+  /** Comma-separated owner/repo names to omit from the list. */
+  ignoreRepos?: string;
   /** When true, archived repos are still ENUMERATED but `included=false` by default. */
   includeArchived?: boolean;
   /** When true, fork repos are still ENUMERATED but `included=false` by default. */
   includeForks?: boolean;
+  quiet?: boolean;
 }
 
 export interface ListCommandResult {
@@ -51,7 +57,10 @@ export async function runListCommand(
 ): Promise<ListCommandResult> {
   const { token } = await preflight({ tokenFlag: options.token });
   const { scope, usedDefault } = resolveScope(options.scope);
-  if (usedDefault) process.stderr.write(DEFAULT_SCOPE_NOTICE);
+  if (usedDefault && !options.quiet) process.stderr.write(DEFAULT_SCOPE_NOTICE);
+  if (!options.quiet) {
+    process.stderr.write('[sizer] enumerating repositories...\n');
+  }
   const enumerator = createEnumerator(scope, token);
 
   const repos = await enumerator.enumerate(scope, {
@@ -63,13 +72,17 @@ export async function runListCommand(
 
   const rows = repos.map(listingToRow);
 
-  // If the caller asked us to drop archived/fork entirely (rather than show
-  // them as included=false), apply that filter here.
-  const filtered = rows.filter((r) => {
-    if (!options.includeArchived && r.is_archived) return false;
-    if (!options.includeForks && r.is_fork) return false;
-    return true;
-  });
+  // Drop archived/fork when asked, and apply --repos / --ignore-repos so
+  // the preview matches what size and authors will measure.
+  const filtered = selectListRows(
+    rows,
+    parseRepoList(options.repos, '--repos'),
+    parseIgnoredRepos(options.ignoreRepos),
+    {
+      includeArchived: options.includeArchived ?? true,
+      includeForks: options.includeForks ?? true,
+    }
+  );
 
   const csv = writeListCsv(filtered);
 

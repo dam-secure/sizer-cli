@@ -11,9 +11,14 @@
  * call __resetRedactor + restore the spy.
  */
 
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
   installLogRedactor,
+  loadSizerEnv,
+  parseSizerEnv,
   preflight,
   redactString,
   resolveToken,
@@ -43,6 +48,45 @@ describe('resolveToken', () => {
       expect(msg).toContain('Contents: Read-only');
       expect(msg).toContain('Metadata: Read-only');
       expect(msg).toContain('Pull requests: Read-only');
+    }
+  });
+});
+
+describe('parseSizerEnv', () => {
+  it('reads export GHPAT=... and quoted values', () => {
+    expect(parseSizerEnv('GHPAT=github_pat_plain\n')).toBe('github_pat_plain');
+    expect(parseSizerEnv('export GHPAT=github_pat_abc\n')).toBe('github_pat_abc');
+    expect(parseSizerEnv('GHPAT="github_pat_quoted"\n')).toBe('github_pat_quoted');
+    expect(parseSizerEnv("# comment\nexport GHPAT='github_pat_single'\n")).toBe(
+      'github_pat_single'
+    );
+  });
+
+  it('ignores other variables', () => {
+    expect(parseSizerEnv('OTHER=nope\n')).toBeUndefined();
+  });
+});
+
+describe('loadSizerEnv', () => {
+  it('fills GHPAT from a local file without overriding an existing value', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'sizer-env-'));
+    const envFile = join(dir, '.sizer.env');
+    try {
+      await writeFile(envFile, 'export GHPAT=github_pat_from_file\n', 'utf8');
+
+      const empty: NodeJS.ProcessEnv = {};
+      await loadSizerEnv(empty, envFile);
+      expect(empty[ENV_TOKEN]).toBe('github_pat_from_file');
+
+      const existing: NodeJS.ProcessEnv = { [ENV_TOKEN]: 'already-set' };
+      await loadSizerEnv(existing, envFile);
+      expect(existing[ENV_TOKEN]).toBe('already-set');
+
+      const missing: NodeJS.ProcessEnv = {};
+      await loadSizerEnv(missing, join(dir, 'does-not-exist'));
+      expect(missing[ENV_TOKEN]).toBeUndefined();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
     }
   });
 });

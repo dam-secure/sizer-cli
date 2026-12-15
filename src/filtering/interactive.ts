@@ -76,7 +76,7 @@ function assertInteractiveTty(
   if (input.isTTY && output.isTTY) return;
 
   throw new Error(
-    'Interactive mode requires a TTY. When running with Docker, use `docker run --rm -it ...`; otherwise omit --interactive or use --ignore-repos.'
+    'Interactive mode requires a TTY. When running with Docker, use `docker run --rm -it ...`; otherwise omit --interactive or use --repos / --ignore-repos.'
   );
 }
 

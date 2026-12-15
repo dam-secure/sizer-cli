@@ -29,6 +29,7 @@ process.on('warning', (warning) => {
  */
 
 import { Command, Option } from 'commander';
+import { runAuthorsCommand } from './commands/authors.js';
 import { runListCommand } from './commands/list.js';
 import { runSizeCommand } from './commands/size.js';
 import { enableDebugLog } from './debugLog.js';
@@ -47,14 +48,31 @@ function makeProgram(): Command {
       '-s, --scope <spec>',
       'GitHub owner/login to include, e.g. "acme" or "john-smith" (default: all visible repos, acme+john-smith)'
     )
-    .option('-t, --token <pat>', 'GitHub PAT (or env GHPAT)')
+    .option('-t, --token <pat>', 'GitHub PAT (or env GHPAT, or .sizer.env)')
     .option('--list-only', 'enumerate repos and write the list CSV to stdout without cloning', false)
-    .option('-o, --output <path>', 'write sizing output to this file (default: stdout)')
+    .option(
+      '--authors',
+      'aggregate by PR author instead of repo (1w/1m/3m/6m PR counts, avg size, volume; no clone)',
+      false
+    )
+    .option(
+      '--input <path>',
+      'load a previously dumped PR knowledge-graph JSON (skips GitHub; use with --authors)'
+    )
+    .option(
+      '--dump <path>',
+      'write the raw PR knowledge-graph JSON after fetch (use with --authors to cache for --input)'
+    )
+    .option('-o, --output <path>', 'write sizing report (CSV/table) to this file (default: stdout)')
     .addOption(
       new Option('--format <fmt>', 'csv | table')
         .choices(['csv', 'table'])
     )
     .option('-i, --interactive', 'show a checkbox prompt to deselect repos before sizing (requires a TTY)', false)
+    .option(
+      '--repos <repos>',
+      'comma-separated owner/repo names to size; only these repos are included'
+    )
     .option('--ignore-repos <repos>', 'comma-separated owner/repo names to skip before sizing')
     .option('--no-activity', 'skip git log calls (sizing only)')
     .option('-c, --concurrency <n>', 'parallel repos (default 5)', (v) => parseInt(v, 10))
@@ -77,6 +95,35 @@ function makeProgram(): Command {
         await runListCommand({
           scope: opts.scope,
           token: opts.token,
+          repos: opts.repos,
+          ignoreRepos: opts.ignoreRepos,
+          includeArchived: opts.includeArchived,
+          includeForks: opts.includeForks,
+          quiet: opts.quiet,
+        });
+        return;
+      }
+
+      if (opts.input && !opts.authors) {
+        throw new Error('--input currently requires --authors (PR knowledge graph).');
+      }
+      if (opts.dump && !opts.authors) {
+        throw new Error('--dump currently requires --authors (PR knowledge graph).');
+      }
+
+      if (opts.authors) {
+        await runAuthorsCommand({
+          scope: opts.scope,
+          token: opts.token,
+          output: opts.output,
+          dump: opts.dump,
+          input: opts.input,
+          format: opts.format,
+          concurrency: opts.concurrency,
+          quiet: opts.quiet,
+          interactive: opts.interactive,
+          repos: opts.repos,
+          ignoreRepos: opts.ignoreRepos,
           includeArchived: opts.includeArchived,
           includeForks: opts.includeForks,
         });
@@ -92,6 +139,7 @@ function makeProgram(): Command {
         noActivity: opts.activity === false,
         quiet: opts.quiet,
         interactive: opts.interactive,
+        repos: opts.repos,
         ignoreRepos: opts.ignoreRepos,
         includeArchived: opts.includeArchived,
         includeForks: opts.includeForks,
@@ -129,10 +177,38 @@ function looksLikeNodeStyleArgv(argv: string[]): boolean {
   );
 }
 
+/**
+ * Docker (and any other non-TTY pipe) fully buffers Node stdout, and the
+ * GitHub client leaves keep-alive sockets open. The report is written once
+ * at the end, so the container looks hung and the CSV never appears.
+ * Blocking writes flush each chunk immediately; exiting after the command
+ * finishes drops those sockets so `docker run` returns.
+ */
+function configureRuntimeStdio(): void {
+  process.env.GIT_TERMINAL_PROMPT ??= '0';
+  process.env.GCM_INTERACTIVE ??= 'Never';
+  for (const stream of [process.stdout, process.stderr]) {
+    const handle = (
+      stream as NodeJS.WriteStream & {
+        _handle?: { setBlocking?: (blocking: boolean) => void };
+      }
+    )._handle;
+    handle?.setBlocking?.(true);
+  }
+}
+
 // Only run when invoked directly (lets tests import the program lazily).
 const isDirect = looksLikeNodeStyleArgv(process.argv);
 if (isDirect) {
-  void main(process.argv);
+  configureRuntimeStdio();
+  void main(process.argv).then(
+    () => {
+      process.exit(process.exitCode ?? 0);
+    },
+    () => {
+      process.exit(process.exitCode ?? 1);
+    }
+  );
 }
 
 export { makeProgram, main };

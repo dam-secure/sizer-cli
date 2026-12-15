@@ -10,7 +10,7 @@ activity windows, file-count facts, and commit activity.
 
 ## Safety Highlights
 
-- Nothing contacts Dam Secure servers. The container only talks to GitHub:
+- No contact witn Dam Secure servers. The container only talks to GitHub:
   `api.github.com` to enumerate repos and pull requests, and `github.com` to
   fetch git metadata.
 - Repositories are not fully cloned or checked out. The sizer uses partial
@@ -19,7 +19,7 @@ activity windows, file-count facts, and commit activity.
 - Temporary git data lives inside the container and is deleted as each repo
   finishes.
 - The output is a facts-only CSV/table: pull-request stats, file counts,
-  exclusions, activity, and diagnostics. It contains no pricing logic.
+  exclusions, activity, and diagnostics.
 
 ## What You Need
 
@@ -30,20 +30,30 @@ activity windows, file-count facts, and commit activity.
 
 ## Quick Start
 
-Create a GitHub PAT with the permissions below, then:
+Create a GitHub PAT with the permissions below, then put it in `.sizer.env`
+in this directory. That file is gitignored. The line is `GHPAT=...` with no
+`export` — Docker's `--env-file` rejects the `export` keyword.
 
 ```bash
-export GHPAT=github_pat_...
+printf 'GHPAT=github_pat_...\n' > .sizer.env
 
 docker run --rm \
-  -e GHPAT \
+  --env-file .sizer.env \
   ghcr.io/dam-secure/sizer-cli:latest \
-  --quiet \
   --format csv > sized.csv
 ```
 
+`--env-file` is read on your machine. Docker passes `GHPAT` into the container
+as an environment variable. The file is not mounted and is not copied into
+the image.
+
+Progress is printed to stderr as each repository is sized. The CSV is written
+to stdout only after that work finishes, so `sized.csv` stays empty until the
+container exits. `--quiet` hides the progress lines.
+
 By default, the sizer considers all repositories visible to the GitHub token.
-Look at `sized.csv` and send it to your Dam Secure contact.
+Pass `--repos` to size an explicit list instead. Look at `sized.csv` and send
+it to your Dam Secure contact.
 
 ## Examples
 
@@ -51,7 +61,7 @@ Preview the repos that would be considered, without cloning anything:
 
 ```bash
 docker run --rm \
-  -e GHPAT \
+  --env-file .sizer.env \
   ghcr.io/dam-secure/sizer-cli:latest \
   --list-only > repos.csv
 ```
@@ -61,9 +71,39 @@ personal account:
 
 ```bash
 docker run --rm \
-  -e GHPAT \
+  --env-file .sizer.env \
   ghcr.io/dam-secure/sizer-cli:latest \
   --scope <owner>
+```
+
+Aggregate by PR author instead of repo (no clone — GraphQL only). Windows are
+1w / 1m / 3m / 6m, with average PR line-change size and volume =
+`avg_pr_size × PR count`:
+
+```bash
+docker run --rm \
+  --env-file .sizer.env \
+  -v "$PWD:/out" \
+  ghcr.io/dam-secure/sizer-cli:latest \
+  --authors \
+  --scope <owner> \
+  --dump /out/pr-graph.json \
+  --format csv \
+  --output /out/authors.csv
+```
+
+`--dump` writes the raw per-repo PR knowledge graph (JSON). Reload it with
+`--input` to iterate on reporting without hitting GitHub again (no `GHPAT`
+needed):
+
+```bash
+docker run --rm \
+  -v "$PWD:/out" \
+  ghcr.io/dam-secure/sizer-cli:latest \
+  --authors \
+  --input /out/pr-graph.json \
+  --format csv \
+  --output /out/authors.csv
 ```
 
 Run an interactive checkbox prompt before sizing. Docker needs `-it` so the
@@ -72,19 +112,31 @@ and empty repos stay excluded, including after invert):
 
 ```bash
 docker run --rm -it \
-  -e GHPAT \
+  --env-file .sizer.env \
   ghcr.io/dam-secure/sizer-cli:latest \
   --interactive
 ```
 
 The prompt is written to stderr, keeping redirected CSV output clean.
 
-Skip specific repositories before cloning. `--ignore-repos` uses exact
-`owner/repo` names:
+Size an explicit set of repositories. `--repos` is an allow-list of exact
+`owner/repo` names. Repos you name are sized even when they are archived,
+forks, or empty:
 
 ```bash
 docker run --rm \
-  -e GHPAT \
+  --env-file .sizer.env \
+  ghcr.io/dam-secure/sizer-cli:latest \
+  --repos <owner>/api,<owner>/web \
+  --format csv > sized.csv
+```
+
+Skip specific repositories before cloning. `--ignore-repos` uses the same
+`owner/repo` names. A name cannot appear in both lists:
+
+```bash
+docker run --rm \
+  --env-file .sizer.env \
   ghcr.io/dam-secure/sizer-cli:latest \
   --ignore-repos <owner>/legacy,<owner>/demo
 ```
@@ -93,7 +145,7 @@ Write directly from the container to a mounted output directory:
 
 ```bash
 docker run --rm \
-  -e GHPAT \
+  --env-file .sizer.env \
   -v "$PWD:/out" \
   ghcr.io/dam-secure/sizer-cli:latest \
   --output /out/sized.csv
@@ -114,10 +166,13 @@ published Docker image.
 gh repo clone dam-secure/sizer-cli
 cd sizer-cli
 npm ci
-export GHPAT=github_pat_...
+printf 'GHPAT=github_pat_...\n' > .sizer.env
 
 npm run --silent dev -- --format csv > sized.csv
 ```
+
+A source run reads `.sizer.env` from the working directory. The same file is
+what `docker run --env-file` uses.
 
 Add `--scope <owner>` if you want to restrict the repository set to one GitHub
 organization or personal account.
@@ -131,18 +186,24 @@ docker run --rm damsecure-sizer:local --help
 
 ## Authentication
 
-The container reads the GitHub token from `GHPAT`, or from `--token <pat>` if
-you prefer to pass it as a CLI option.
+The token is taken from the first of these that is set:
 
-Recommended:
+1. `--token <pat>`
+2. The `GHPAT` environment variable
+3. `GHPAT=...` in `.sizer.env` in the working directory (source runs)
+
+Docker does not read the file itself. Pass it with `--env-file` so the client
+injects `GHPAT` and the file stays on the host:
 
 ```bash
-export GHPAT=github_pat_...
-docker run --rm -e GHPAT ghcr.io/dam-secure/sizer-cli:latest --help
+printf 'GHPAT=github_pat_...\n' > .sizer.env
+docker run --rm --env-file .sizer.env ghcr.io/dam-secure/sizer-cli:latest --help
 ```
 
-Avoid putting the token directly in the `docker run` command if your shell
-history is retained.
+Do not write `export GHPAT=...` in that file. Docker treats `export` as part
+of the variable name and refuses the file. An already-set `GHPAT` or
+`--token` overrides the file. Avoid putting the token directly in the
+`docker run` command if your shell history is retained.
 
 ### Fine-Grained PAT
 
@@ -159,7 +220,7 @@ history is retained.
    | **Pull requests** | Read-only |
 
    Leave every other permission as **No access**. Do not grant write access.
-5. Generate the token, copy it, and export it as `GHPAT`.
+5. Generate the token, copy it, and put `GHPAT=<pat>` in `.sizer.env`.
 
 What each permission is for:
 
@@ -195,7 +256,7 @@ diagnostics:
 full_name, size_kb, last_pr_at,
 prs_last_1w, prs_last_4w, prs_last_3m, prs_last_12m, prs_last_24m,
 pr_authors_last_1w, pr_authors_last_4w, pr_authors_last_3m,
-pr_authors_last_12m, pr_authors_last_24m,
+pr_authors_last_12m, pr_authors_last_24m, avg_pr_size_last_4w,
 total_files, excluded_global, excluded_repo, counted_files,
 truncated, has_damsecure_ignore, damsecure_ignore_lines,
 last_commit_at, commits_last_4w, commits_last_13w, commits_last_52w,
@@ -205,11 +266,34 @@ activity_unavailable, error
 
 PR windows are cumulative counts of PRs created in the last 1 week, 4 weeks,
 3 months, 12 months, and 24 months. Month windows use 30-day months
-(90 / 365 / 730 days). If pull-request data cannot be loaded (usually missing
-**Pull requests: Read** on the PAT), the run fails immediately with a loud
-error — it does not soft-fail with empty PR columns.
+(90 / 365 / 730 days). `avg_pr_size_last_4w` is the mean of
+`(additions + deletions)` over PRs created in the last 4 weeks (28 days).
+Deletions are not subtracted: 1,000 lines added and 1,000 lines removed is a
+2,000-line PR. A repo with no PRs in that window reports `0`. If pull-request
+data cannot be loaded (usually missing **Pull requests: Read** on the PAT),
+the run fails immediately with a loud error — it does not soft-fail with empty
+PR columns.
 
 The terminal table uses the same column names and order as the CSV.
+
+With `--authors`, output is one row per PR author (repos are only used to
+discover PRs; nothing is cloned):
+
+```text
+author,
+prs_last_1w, prs_last_1m, prs_last_3m, prs_last_6m,
+avg_pr_additions, avg_pr_deletions, avg_pr_size,
+total_additions, total_deletions, total_lines,
+volume_1w, volume_1m, volume_3m, volume_6m
+```
+
+`avg_pr_size` is mean `(additions + deletions)` over that author's PRs in the
+last 6 months. `total_lines` is net lines over that window
+(`total_additions − total_deletions`). `volume_Nw` / `volume_Nm` is
+line churn in the same window: mean `(additions + deletions)` of PRs in
+that window × PR count (equivalently, sum of additions + deletions).
+Existing `--dump` / `--input` graph JSON files keep working — the 1w
+columns are derived from each PR's `createdAt`.
 
 ## How Sizing Works
 
@@ -218,7 +302,7 @@ For each included repository, the sizer:
 1. Enumerates repositories through the GitHub API.
 2. Fetches all pull requests via the GitHub GraphQL API (open, closed, and
    merged).
-3. Aggregates PR and author counts over 1w / 4w / 3m / 12m / 24m windows.
+3. Aggregates PR and author counts over 1w / 4w / 3m / 12m / 24m windows, and the mean PR size (`additions + deletions`) over the last 4 weeks.
 4. Partial-clones each selected repo with `--filter=blob:none --no-checkout`.
 5. Counts paths from git tree metadata.
 6. Applies Dam Secure's global ignore patterns.
@@ -242,7 +326,8 @@ For each included repository, the sizer:
 If `--scope` is omitted, the sizer considers all repos visible to the
 authenticated PAT. Use `--scope <owner>` to keep only repos whose full name
 starts with `<owner>/`, for example `dam-secure/backend` or
-`patrickcollins12/repo1`.
+`patrickcollins12/repo1`. Use `--repos owner/a,owner/b` when you want an
+exact repository list rather than a whole owner.
 
 Run `--help` to see every supported option:
 

@@ -52,9 +52,14 @@ import {
   type ProgressReporter,
 } from '../progress.js';
 import { interactiveDeselect } from '../filtering/interactive.js';
+import {
+  normaliseRepoName,
+  parseIgnoredRepos,
+  parseRepoList,
+  selectListRows,
+} from '../filtering/repos.js';
 
 const DEFAULT_CONCURRENCY = 5;
-const FULL_NAME_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 
 export type SizeOutputFormat = 'csv' | 'table';
 
@@ -68,6 +73,12 @@ export interface SizeCommandOptions {
   concurrency?: number;
   noActivity?: boolean;
   interactive?: boolean;
+  /**
+   * Comma-separated exact full names to size, e.g. "acme/a,acme/b".
+   * When set, only these repos are included (archived, fork, and empty
+   * repos named here are sized too).
+   */
+  repos?: string;
   /** Comma-separated exact full names to skip before cloning, e.g. "acme/a,acme/b". */
   ignoreRepos?: string;
 
@@ -95,12 +106,16 @@ export interface SizeCommandResult {
 export async function runSizeCommand(
   options: SizeCommandOptions
 ): Promise<SizeCommandResult> {
+  const includeRepos = parseRepoList(options.repos, '--repos');
   const ignoredRepos = parseIgnoredRepos(options.ignoreRepos);
   const { token } = await preflight({ tokenFlag: options.token });
 
   // 1. Enumerate and resolve list rows.
   const { scope, usedDefault } = resolveScope(options.scope);
-  if (usedDefault) process.stderr.write(DEFAULT_SCOPE_NOTICE);
+  if (usedDefault && !options.quiet) process.stderr.write(DEFAULT_SCOPE_NOTICE);
+  if (!options.quiet) {
+    process.stderr.write('[sizer] enumerating repositories...\n');
+  }
   const enumerator = createEnumerator(scope, token);
   const repos = await enumerator.enumerate(scope, {
     includeArchived: options.includeArchived ?? true,
@@ -111,13 +126,10 @@ export async function runSizeCommand(
 
   warnForUnknownIgnoredRepos(ignoredRepos, enumeratedNames, options.quiet ?? false);
 
-  let listRows = repos
-    .map(listingToRow)
-    .filter((r) => {
-      if (!options.includeArchived && r.is_archived) return false;
-      if (!options.includeForks && r.is_fork) return false;
-      return !ignoredRepos.has(normaliseRepoName(r.full_name));
-    });
+  let listRows = selectListRows(repos.map(listingToRow), includeRepos, ignoredRepos, {
+    includeArchived: options.includeArchived ?? true,
+    includeForks: options.includeForks ?? true,
+  });
 
   if (options.interactive) {
     listRows = await interactiveDeselect(listRows);
@@ -216,32 +228,6 @@ async function finalise(
 function defaultFormatFor(outputPath: string | undefined): SizeOutputFormat {
   if (!outputPath) return 'table';
   return 'csv';
-}
-
-export function parseIgnoredRepos(raw: string | undefined): Set<string> {
-  if (!raw || raw.trim() === '') return new Set();
-
-  const parts = raw.split(',');
-  const repos = new Set<string>();
-  for (const part of parts) {
-    const repo = part.trim();
-    if (!repo) {
-      throw new Error(
-        '--ignore-repos contains an empty entry. Use comma-separated owner/repo names, e.g. "acme/api,acme/web".'
-      );
-    }
-    if (!FULL_NAME_RE.test(repo)) {
-      throw new Error(
-        `--ignore-repos entries must be full repository names like "owner/repo" (got "${repo}").`
-      );
-    }
-    repos.add(normaliseRepoName(repo));
-  }
-  return repos;
-}
-
-function normaliseRepoName(name: string): string {
-  return name.toLowerCase();
 }
 
 function warnForUnknownIgnoredRepos(
@@ -392,6 +378,7 @@ function prFields(stats: PullRequestStats): Pick<
   | 'pr_authors_last_3m'
   | 'pr_authors_last_12m'
   | 'pr_authors_last_24m'
+  | 'avg_pr_size_last_4w'
 > {
   return {
     last_pr_at: stats.lastPrAt,
@@ -405,6 +392,7 @@ function prFields(stats: PullRequestStats): Pick<
     pr_authors_last_3m: stats.prAuthorsLast3m,
     pr_authors_last_12m: stats.prAuthorsLast12m,
     pr_authors_last_24m: stats.prAuthorsLast24m,
+    avg_pr_size_last_4w: stats.avgPrSizeLast4w,
   };
 }
 

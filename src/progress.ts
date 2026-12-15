@@ -63,7 +63,7 @@ export function createStderrReporter(): ProgressReporter {
       // different repos interleave — that's fine and actually informative
       // (you can see which repos are racing).
       writeLine(
-        `[sizer] ${formatProgress(index, total)} ${fullName}  ▸ cloning …`
+        `[sizer] ${formatProgress(index, total)} ${fullName}  ▸ …`
       );
     },
     repoDone(index, total, fullName, summary, durationMs) {

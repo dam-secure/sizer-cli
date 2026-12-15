@@ -1,7 +1,7 @@
 /**
  * Activity analysis for a partially-cloned repo.
  *
- * Strategy: ONE `git log --since=52w --pretty=%H%x09%an%x09%cI` pass, then
+ * Strategy: ONE `git log --since=<start of 52w> --pretty=%H%x09%an%x09%cI` pass, then
  * client-side bucket into 4w / 13w / 52w windows. We deliberately avoid
  * three separate `git log` calls (and `git shortlog`) — each subprocess on
  * a 5,000-commit repo is ~150ms; one pass is enough.
@@ -82,9 +82,13 @@ export async function analyseActivity(
     // to HEAD) can return zero commits even though newer commits exist as
     // ancestors. Real-world repos have HEAD at the newest commit and aren't
     // affected; for v1 we accept the caveat and document it in the README.
+    // Absolute date, not `52.weeks.ago`. Git resolves the relative form
+    // against the wall clock, which ignores the `now` override and drops
+    // commits the window math below would have kept.
+    const since = new Date(subtractWeeks(now, sinceWeeks)).toISOString();
     logRaw = await git.raw([
       'log',
-      `--since=${sinceWeeks}.weeks.ago`,
+      `--since=${since}`,
       '--pretty=%H%x09%an%x09%cI',
     ]);
   } catch (err) {

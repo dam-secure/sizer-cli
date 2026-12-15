@@ -26,6 +26,7 @@ const RIGHT_ALIGN = new Set<keyof RepoSizedRow>([
   'pr_authors_last_3m',
   'pr_authors_last_12m',
   'pr_authors_last_24m',
+  'avg_pr_size_last_4w',
   'total_files',
   'excluded_global',
   'excluded_repo',

@@ -63,21 +63,21 @@ describe('createStderrReporter', () => {
     cap.restore();
   });
 
-  it('repoStart() always prints a "cloning" line (matches repoDone for two events per repo)', () => {
+  it('repoStart() always prints a working line (matches repoDone for two events per repo)', () => {
     const cap = captureStderr();
     createStderrReporter().repoStart(3, 36, 'acme/api');
     expect(cap.lines.length).toBe(1);
-    expect(cap.lines[0]).toMatch(/^\[sizer\] \[ 3\/36\] acme\/api  ▸ cloning …$/);
+    expect(cap.lines[0]).toMatch(/^\[sizer\] \[ 3\/36\] acme\/api  ▸ …$/);
     cap.restore();
   });
 
-  it('a full repo lifecycle emits exactly two lines (cloning, then sized)', () => {
+  it('a full repo lifecycle emits exactly two lines (start, then sized)', () => {
     const cap = captureStderr();
     const reporter = createStderrReporter();
     reporter.repoStart(7, 10, 'acme/api');
     reporter.repoDone(7, 10, 'acme/api', '50 files (5 excl_global, 0 excl_repo, 45 counted)', 800);
     expect(cap.lines.length).toBe(2);
-    expect(cap.lines[0]).toMatch(/^\[sizer\] \[ 7\/10\] acme\/api  ▸ cloning …$/);
+    expect(cap.lines[0]).toMatch(/^\[sizer\] \[ 7\/10\] acme\/api  ▸ …$/);
     expect(cap.lines[1]).toMatch(/^\[sizer\] \[ 7\/10\] acme\/api  ✓ 50 files \(5 excl_global, 0 excl_repo, 45 counted\)  \(800ms\)$/);
     cap.restore();
   });

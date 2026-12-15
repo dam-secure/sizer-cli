@@ -73,6 +73,12 @@ const defaultRunner: CloneRunner = async (cloneUrl, opts) => {
 
   // simple-git's clone(repoPath, localPath, options): the third arg can be a
   // string array of additional flags placed before the URL.
+  // Never sit on a username prompt. Docker has no TTY, so a credential
+  // question would hang the container with no report on stdout.
+  // Set these on the inherited environment. Passing a custom env object
+  // into simple-git makes it reject a normal `PAGER` value.
+  process.env.GIT_TERMINAL_PROMPT = '0';
+  process.env.GCM_INTERACTIVE = 'Never';
   await simpleGit().clone(cloneUrl, opts.destination, args);
 };
 

@@ -19,6 +19,10 @@ RUN apt-get update \
 
 WORKDIR /app
 ENV NODE_ENV=production
+# Fail a clone instead of prompting. A credential prompt has no TTY in
+# `docker run` and the container sits there with an empty stdout.
+ENV GIT_TERMINAL_PROMPT=0
+ENV GCM_INTERACTIVE=Never
 
 COPY --from=builder /app/package.json ./package.json
 COPY --from=builder /app/node_modules ./node_modules

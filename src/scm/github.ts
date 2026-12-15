@@ -44,6 +44,8 @@ const PULL_REQUESTS_QUERY = `
           number
           state
           createdAt
+          additions
+          deletions
           author {
             login
           }
@@ -172,13 +174,10 @@ export class GitHubEnumerator implements ScmEnumerator {
   }
 
   /**
-   * Paginate every PR on `owner/repo` via GraphQL and aggregate sizing facts.
+   * Paginate every PR on `owner/repo` via GraphQL.
    * Requires a fine-grained PAT with **Pull requests: Read** (or classic `repo`).
    */
-  async fetchPullRequestStats(
-    fullName: string,
-    options: { now?: Date } = {}
-  ): Promise<PullRequestStats> {
+  async listPullRequests(fullName: string): Promise<PullRequestNode[]> {
     const slash = fullName.indexOf('/');
     if (slash <= 0 || slash === fullName.length - 1) {
       throw new PullRequestFetchError(
@@ -202,7 +201,7 @@ export class GitHubEnumerator implements ScmEnumerator {
 
         const repo = data.repository;
         if (!repo) {
-          return { ...EMPTY_PR_STATS };
+          return [];
         }
 
         for (const node of repo.pullRequests.nodes) {
@@ -212,6 +211,8 @@ export class GitHubEnumerator implements ScmEnumerator {
             state: normalizePrState(node.state),
             createdAt: node.createdAt,
             authorLogin: node.author?.login ?? null,
+            additions: node.additions ?? 0,
+            deletions: node.deletions ?? 0,
           });
         }
 
@@ -219,11 +220,24 @@ export class GitHubEnumerator implements ScmEnumerator {
         cursor = repo.pullRequests.pageInfo.endCursor;
       }
 
-      return aggregatePullRequests(nodes, { now: options.now });
+      return nodes;
     } catch (err) {
       if (err instanceof PullRequestFetchError) throw err;
       throw mapPullRequestFetchError(err, fullName);
     }
+  }
+
+  /**
+   * Paginate every PR on `owner/repo` via GraphQL and aggregate sizing facts.
+   * Requires a fine-grained PAT with **Pull requests: Read** (or classic `repo`).
+   */
+  async fetchPullRequestStats(
+    fullName: string,
+    options: { now?: Date } = {}
+  ): Promise<PullRequestStats> {
+    const nodes = await this.listPullRequests(fullName);
+    if (nodes.length === 0) return { ...EMPTY_PR_STATS };
+    return aggregatePullRequests(nodes, { now: options.now });
   }
 
   private toListing(repo: GitHubRepo): RepoListing {
@@ -273,6 +287,8 @@ interface PullRequestsQueryResult {
         number: number;
         state: string;
         createdAt: string;
+        additions: number;
+        deletions: number;
         author: { login: string } | null;
       } | null>;
     };

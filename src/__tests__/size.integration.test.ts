@@ -23,7 +23,13 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { parseIgnoredRepos, runSizeCommand } from '../commands/size.js';
+import { runSizeCommand } from '../commands/size.js';
+import {
+  parseIgnoredRepos,
+  parseRepoList,
+  selectListRows,
+} from '../filtering/repos.js';
+import type { RepoListRow } from '../reporting/csv.js';
 
 vi.mock('../scm/factory.js', async (importActual) => {
   const actual: typeof import('../scm/factory.js') = await importActual();
@@ -108,6 +114,7 @@ describe('runSizeCommand — end-to-end against a local bare fixture', () => {
         prAuthorsLast3m: 2,
         prAuthorsLast12m: 2,
         prAuthorsLast24m: 2,
+        avgPrSizeLast4w: 240,
       }),
     };
     vi.mocked(createEnumerator).mockReturnValue(fakeEnumerator);
@@ -134,6 +141,7 @@ describe('runSizeCommand — end-to-end against a local bare fixture', () => {
     expect(row.damsecure_ignore_lines).toBe(1);
     expect(row.activity_unavailable).toBe(false);
     expect(row.prs_last_4w).toBe(2);
+    expect(row.avg_pr_size_last_4w).toBe(240);
     expect(row.prs_last_24m).toBe(3);
     expect(row.last_pr_at).toBe('2026-07-01T00:00:00Z');
     // Activity columns should NOT be -1 since we have 1 commit.
@@ -157,6 +165,60 @@ describe('runSizeCommand — end-to-end against a local bare fixture', () => {
     expect(() => parseIgnoredRepos('acme/api,,acme/web')).toThrow(/empty entry/);
     expect(() => parseIgnoredRepos('not-a-full-name')).toThrow(/owner\/repo/);
   });
+
+  it('sizes only the repos named by --repos', async () => {
+    const fakeEnumerator: ScmEnumerator = {
+      enumerate: async () => [
+        {
+          fullName: 'acme/api',
+          cloneUrl: `file://${bareRepoPath}`,
+          defaultBranch: 'main',
+          sizeKb: 0,
+          pushedAt: '',
+          isArchived: false,
+          isFork: false,
+          isEmpty: false,
+        },
+        {
+          fullName: 'acme/other',
+          cloneUrl: 'file:///does/not/exist',
+          defaultBranch: 'main',
+          sizeKb: 0,
+          pushedAt: '',
+          isArchived: false,
+          isFork: false,
+          isEmpty: false,
+        },
+      ],
+      fetchPullRequestStats: async () => ({
+        lastPrAt: '',
+        prsLast1w: 0,
+        prsLast4w: 0,
+        prsLast3m: 0,
+        prsLast12m: 0,
+        prsLast24m: 0,
+        prAuthorsLast1w: 0,
+        prAuthorsLast4w: 0,
+        prAuthorsLast3m: 0,
+        prAuthorsLast12m: 0,
+        prAuthorsLast24m: 0,
+        avgPrSizeLast4w: 0,
+      }),
+    };
+    vi.mocked(createEnumerator).mockReturnValue(fakeEnumerator);
+
+    process.env.GHPAT = 'ghp_fake_for_test';
+    const result = await runSizeCommand({
+      scope: 'acme',
+      format: 'csv',
+      quiet: true,
+      repos: 'acme/api',
+      output: join(workTreePath, 'repos-sized.csv'),
+    });
+
+    expect(result.rows.map((row) => row.full_name)).toEqual(['acme/api']);
+    expect(result.rows[0].error).toBe('');
+  }, 60_000);
 
   it('defaults omitted scope to repos visible to the GitHub token', async () => {
     const fakeEnumerator: ScmEnumerator = {
@@ -213,6 +275,7 @@ describe('runSizeCommand — end-to-end against a local bare fixture', () => {
         prAuthorsLast3m: 0,
         prAuthorsLast12m: 0,
         prAuthorsLast24m: 0,
+        avgPrSizeLast4w: 0,
       }),
     };
     vi.mocked(createEnumerator).mockReturnValue(fakeEnumerator);
@@ -235,4 +298,57 @@ describe('runSizeCommand — end-to-end against a local bare fixture', () => {
     });
     expect(result.output).not.toContain('ambiguous argument');
   }, 60_000);
+});
+
+function listRow(fullName: string, overrides: Partial<RepoListRow> = {}): RepoListRow {
+  return {
+    full_name: fullName,
+    default_branch: 'main',
+    size_kb: 1,
+    pushed_at: '',
+    is_archived: false,
+    is_fork: false,
+    is_empty: false,
+    included: true,
+    note: '',
+    ...overrides,
+  };
+}
+
+describe('selectListRows', () => {
+  const keep = { includeArchived: true, includeForks: true };
+
+  it('keeps only the allow-list and sizes archived repos that were named', () => {
+    const selected = selectListRows(
+      [
+        listRow('acme/api'),
+        listRow('acme/old', { included: false, is_archived: true }),
+        listRow('acme/other'),
+      ],
+      parseRepoList('acme/api, acme/old', '--repos'),
+      new Set(),
+      keep
+    );
+    expect(selected.map((row) => [row.full_name, row.included])).toEqual([
+      ['acme/api', true],
+      ['acme/old', true],
+    ]);
+  });
+
+  it('rejects a requested repo the token cannot see', () => {
+    expect(() =>
+      selectListRows([listRow('acme/api')], parseRepoList('acme/missing', '--repos'), new Set(), keep)
+    ).toThrow(/acme\/missing/);
+  });
+
+  it('rejects a name listed in both --repos and --ignore-repos', () => {
+    expect(() =>
+      selectListRows(
+        [listRow('acme/api')],
+        parseRepoList('acme/api', '--repos'),
+        parseIgnoredRepos('acme/api'),
+        keep
+      )
+    ).toThrow(/both list/);
+  });
 });

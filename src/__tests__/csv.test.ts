@@ -46,6 +46,7 @@ function makeSizedRow(overrides: Partial<RepoSizedRow> = {}): RepoSizedRow {
     pr_authors_last_3m: 3,
     pr_authors_last_12m: 4,
     pr_authors_last_24m: 5,
+    avg_pr_size_last_4w: 120,
     total_files: 100,
     excluded_global: 30,
     excluded_repo: 10,

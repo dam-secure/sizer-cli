@@ -19,6 +19,8 @@ export interface PullRequestNode {
   state: PullRequestState;
   createdAt: string;
   authorLogin: string | null;
+  additions: number;
+  deletions: number;
 }
 
 export interface PullRequestStats {
@@ -34,6 +36,12 @@ export interface PullRequestStats {
   prAuthorsLast3m: number;
   prAuthorsLast12m: number;
   prAuthorsLast24m: number;
+  /**
+   * Mean (additions + deletions) of PRs created in the last 4 weeks.
+   * Deletions are not subtracted: 1000 added and 1000 removed is a 2000-line PR.
+   * 0 when the repo has no PRs in that window.
+   */
+  avgPrSizeLast4w: number;
 }
 
 /** Placeholder for errored rows that never reached a successful PR fetch. */
@@ -49,6 +57,7 @@ export const UNAVAILABLE_PR_STATS: PullRequestStats = Object.freeze({
   prAuthorsLast3m: -1,
   prAuthorsLast12m: -1,
   prAuthorsLast24m: -1,
+  avgPrSizeLast4w: -1,
 });
 
 export const EMPTY_PR_STATS: PullRequestStats = Object.freeze({
@@ -63,6 +72,7 @@ export const EMPTY_PR_STATS: PullRequestStats = Object.freeze({
   prAuthorsLast3m: 0,
   prAuthorsLast12m: 0,
   prAuthorsLast24m: 0,
+  avgPrSizeLast4w: 0,
 });
 
 export interface AggregatePullRequestsOptions {
@@ -103,6 +113,7 @@ export function aggregatePullRequests(
   let prsLast3m = 0;
   let prsLast12m = 0;
   let prsLast24m = 0;
+  let churnLast4w = 0;
   const authors1w = new Set<string>();
   const authors4w = new Set<string>();
   const authors3m = new Set<string>();
@@ -132,6 +143,7 @@ export function aggregatePullRequests(
     }
     if (createdMs >= cutoff4w) {
       prsLast4w += 1;
+      churnLast4w += pr.additions + pr.deletions;
       if (pr.authorLogin) authors4w.add(pr.authorLogin);
     }
     if (createdMs >= cutoff1w) {
@@ -152,5 +164,139 @@ export function aggregatePullRequests(
     prAuthorsLast3m: authors3m.size,
     prAuthorsLast12m: authors12m.size,
     prAuthorsLast24m: authors24m.size,
+    avgPrSizeLast4w: prsLast4w === 0 ? 0 : Math.round(churnLast4w / prsLast4w),
   };
+}
+
+/** Per-author PR activity over 1w / 1m / 3m / 6m (30-day months). */
+export interface AuthorPullRequestStats {
+  author: string;
+  prsLast1w: number;
+  prsLast1m: number;
+  prsLast3m: number;
+  prsLast6m: number;
+  /** Mean additions per PR in the 6m window. */
+  avgPrAdditions: number;
+  /** Mean deletions per PR in the 6m window. */
+  avgPrDeletions: number;
+  /** Mean (additions + deletions) per PR in the 6m window. */
+  avgPrSize: number;
+  totalAdditions: number;
+  totalDeletions: number;
+  /** Net lines over the 6m window: totalAdditions − totalDeletions. */
+  totalLines: number;
+  /**
+   * Line churn in that window: mean (additions + deletions) of PRs in the
+   * same window × PR count (= sum of additions + deletions).
+   */
+  volume1w: number;
+  volume1m: number;
+  volume3m: number;
+  volume6m: number;
+}
+
+/**
+ * Aggregate PR nodes by author for the `--authors` report.
+ * Only authors with ≥1 PR in the last 6 months are returned.
+ * Avg size / totals are computed from that 6m set; each volume column uses
+ * the average PR size from the same window as its PR count.
+ *
+ * Works from a dumped PR graph (`--input`) as well as a live fetch — windows
+ * are derived from each PR's `createdAt`.
+ */
+export function aggregateAuthors(
+  nodes: readonly PullRequestNode[],
+  options: AggregatePullRequestsOptions = {}
+): AuthorPullRequestStats[] {
+  const nowMs = (options.now ?? new Date()).getTime();
+  const cutoff1w = nowMs - 7 * MS_PER_DAY;
+  const cutoff1m = nowMs - 30 * MS_PER_DAY;
+  const cutoff3m = nowMs - 90 * MS_PER_DAY;
+  const cutoff6m = nowMs - 180 * MS_PER_DAY;
+
+  type Acc = {
+    prs1w: number;
+    prs1m: number;
+    prs3m: number;
+    prs6m: number;
+    additions: number;
+    deletions: number;
+    churn1w: number;
+    churn1m: number;
+    churn3m: number;
+    churn6m: number;
+  };
+  const byAuthor = new Map<string, Acc>();
+
+  for (const pr of nodes) {
+    const createdMs = Date.parse(pr.createdAt);
+    if (Number.isNaN(createdMs) || createdMs < cutoff6m) continue;
+
+    const author = pr.authorLogin?.trim() ? pr.authorLogin : '(unknown)';
+    let acc = byAuthor.get(author);
+    if (!acc) {
+      acc = {
+        prs1w: 0,
+        prs1m: 0,
+        prs3m: 0,
+        prs6m: 0,
+        additions: 0,
+        deletions: 0,
+        churn1w: 0,
+        churn1m: 0,
+        churn3m: 0,
+        churn6m: 0,
+      };
+      byAuthor.set(author, acc);
+    }
+
+    const churn = pr.additions + pr.deletions;
+    acc.prs6m += 1;
+    acc.additions += pr.additions;
+    acc.deletions += pr.deletions;
+    acc.churn6m += churn;
+    if (createdMs >= cutoff3m) {
+      acc.prs3m += 1;
+      acc.churn3m += churn;
+    }
+    if (createdMs >= cutoff1m) {
+      acc.prs1m += 1;
+      acc.churn1m += churn;
+    }
+    if (createdMs >= cutoff1w) {
+      acc.prs1w += 1;
+      acc.churn1w += churn;
+    }
+  }
+
+  const rows: AuthorPullRequestStats[] = [];
+  for (const [author, acc] of byAuthor) {
+    const avgPrAdditions = Math.round(acc.additions / acc.prs6m);
+    const avgPrDeletions = Math.round(acc.deletions / acc.prs6m);
+    const avgPrSize = Math.round((acc.additions + acc.deletions) / acc.prs6m);
+    rows.push({
+      author,
+      prsLast1w: acc.prs1w,
+      prsLast1m: acc.prs1m,
+      prsLast3m: acc.prs3m,
+      prsLast6m: acc.prs6m,
+      avgPrAdditions,
+      avgPrDeletions,
+      avgPrSize,
+      totalAdditions: acc.additions,
+      totalDeletions: acc.deletions,
+      totalLines: acc.additions - acc.deletions,
+      volume1w: acc.churn1w,
+      volume1m: acc.churn1m,
+      volume3m: acc.churn3m,
+      volume6m: acc.churn6m,
+    });
+  }
+
+  rows.sort((a, b) => {
+    if (a.volume6m !== b.volume6m) return b.volume6m - a.volume6m;
+    if (a.prsLast6m !== b.prsLast6m) return b.prsLast6m - a.prsLast6m;
+    return a.author.localeCompare(b.author);
+  });
+  return rows;
 }

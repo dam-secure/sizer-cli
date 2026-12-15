@@ -6,7 +6,10 @@
  * GitHub / GitLab / Bitbucket / Azure.
  */
 
-import type { PullRequestStats } from '../analyse/pullRequests.js';
+import type {
+  PullRequestNode,
+  PullRequestStats,
+} from '../analyse/pullRequests.js';
 
 /**
  * The minimal per-repo metadata the rest of the pipeline depends on. Anything
@@ -74,6 +77,12 @@ export interface ScmEnumerator {
     fullName: string,
     opts?: { now?: Date }
   ): Promise<PullRequestStats>;
+
+  /**
+   * Optional: list every PR on a repo (for author aggregation).
+   * GitHub implements this; other providers leave it undefined in v1.
+   */
+  listPullRequests?(fullName: string): Promise<PullRequestNode[]>;
 }
 
 export function isPullRequestCapable(
@@ -82,6 +91,14 @@ export function isPullRequestCapable(
   fetchPullRequestStats: NonNullable<ScmEnumerator['fetchPullRequestStats']>;
 } {
   return typeof enumerator.fetchPullRequestStats === 'function';
+}
+
+export function isPullRequestListCapable(
+  enumerator: ScmEnumerator
+): enumerator is ScmEnumerator & {
+  listPullRequests: NonNullable<ScmEnumerator['listPullRequests']>;
+} {
+  return typeof enumerator.listPullRequests === 'function';
 }
 
 /**

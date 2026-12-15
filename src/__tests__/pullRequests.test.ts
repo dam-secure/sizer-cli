@@ -4,6 +4,7 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  aggregateAuthors,
   aggregatePullRequests,
   EMPTY_PR_STATS,
   PullRequestFetchError,
@@ -19,6 +20,8 @@ function pr(overrides: Partial<PullRequestNode>): PullRequestNode {
     state: 'MERGED',
     createdAt: '2026-07-20T00:00:00Z',
     authorLogin: 'alice',
+    additions: 10,
+    deletions: 2,
     ...overrides,
   };
 }
@@ -76,6 +79,117 @@ describe('aggregatePullRequests', () => {
     expect(stats.prAuthorsLast3m).toBe(3);
     expect(stats.prAuthorsLast12m).toBe(4);
     expect(stats.prAuthorsLast24m).toBe(5);
+    // Both 4w PRs use the default 10 additions + 2 deletions.
+    expect(stats.avgPrSizeLast4w).toBe(12);
+  });
+
+  it('averages additions + deletions over the last 4 weeks', () => {
+    const stats = aggregatePullRequests(
+      [
+        pr({
+          number: 1,
+          createdAt: '2026-07-20T00:00:00Z',
+          additions: 1000,
+          deletions: 1000,
+        }),
+        pr({
+          number: 2,
+          createdAt: '2026-07-28T00:00:00Z',
+          additions: 10,
+          deletions: 0,
+        }),
+        pr({
+          number: 3,
+          createdAt: '2026-05-15T00:00:00Z',
+          additions: 5000,
+          deletions: 5000,
+        }),
+      ],
+      { now: NOW }
+    );
+
+    expect(stats.prsLast4w).toBe(2);
+    // (2000 + 10) / 2. The May PR is outside the window.
+    expect(stats.avgPrSizeLast4w).toBe(1005);
+  });
+
+  it('rounds the 4-week average to the nearest line', () => {
+    const stats = aggregatePullRequests(
+      [
+        pr({ number: 1, createdAt: '2026-07-20T00:00:00Z', additions: 1, deletions: 0 }),
+        pr({ number: 2, createdAt: '2026-07-21T00:00:00Z', additions: 1, deletions: 1 }),
+      ],
+      { now: NOW }
+    );
+
+    expect(stats.avgPrSizeLast4w).toBe(2);
+  });
+});
+
+describe('aggregateAuthors', () => {
+  it('rolls up 1w/1m/3m/6m counts, avg size, and volume', () => {
+    const rows = aggregateAuthors(
+      [
+        pr({
+          authorLogin: 'alice',
+          createdAt: '2026-07-28T00:00:00Z', // within 1w
+          additions: 100,
+          deletions: 20,
+        }),
+        pr({
+          number: 2,
+          authorLogin: 'alice',
+          createdAt: '2026-07-15T00:00:00Z', // within 1m, outside 1w
+          additions: 50,
+          deletions: 10,
+        }),
+        pr({
+          number: 3,
+          authorLogin: 'alice',
+          createdAt: '2026-05-15T00:00:00Z', // within 3m
+          additions: 30,
+          deletions: 0,
+        }),
+        pr({
+          number: 4,
+          authorLogin: 'alice',
+          createdAt: '2026-03-01T00:00:00Z', // within 6m
+          additions: 20,
+          deletions: 0,
+        }),
+        pr({
+          number: 5,
+          authorLogin: 'bob',
+          createdAt: '2026-07-25T00:00:00Z',
+          additions: 10,
+          deletions: 0,
+        }),
+        pr({
+          number: 6,
+          authorLogin: 'carol',
+          createdAt: '2025-01-01T00:00:00Z', // older than 6m — ignored
+          additions: 999,
+          deletions: 999,
+        }),
+      ],
+      { now: NOW }
+    );
+
+    expect(rows.map((r) => r.author)).toEqual(['alice', 'bob']);
+    const alice = rows[0];
+    expect(alice.prsLast1w).toBe(1);
+    expect(alice.prsLast1m).toBe(2);
+    expect(alice.prsLast3m).toBe(3);
+    expect(alice.prsLast6m).toBe(4);
+    // (120 + 60 + 30 + 20) / 4 = 230/4 = 57.5 → 58
+    expect(alice.avgPrSize).toBe(58);
+    // (100-20) + (50-10) + (30-0) + (20-0) = 170
+    expect(alice.totalLines).toBe(170);
+    // same-window churn (additions + deletions)
+    expect(alice.volume1w).toBe(120);
+    expect(alice.volume1m).toBe(180);
+    expect(alice.volume3m).toBe(210);
+    expect(alice.volume6m).toBe(230);
   });
 });
 
@@ -94,6 +208,8 @@ describe('GitHubEnumerator.fetchPullRequestStats', () => {
                     number: 1,
                     state: 'MERGED',
                     createdAt: '2026-07-20T00:00:00Z',
+                    additions: 10,
+                    deletions: 1,
                     author: { login: 'alice' },
                   },
                 ],
@@ -114,6 +230,8 @@ describe('GitHubEnumerator.fetchPullRequestStats', () => {
                     number: 2,
                     state: 'OPEN',
                     createdAt: '2026-07-28T00:00:00Z',
+                    additions: 30,
+                    deletions: 4,
                     author: { login: 'bob' },
                   },
                 ],
@@ -153,6 +271,8 @@ describe('GitHubEnumerator.fetchPullRequestStats', () => {
     expect(stats.prsLast4w).toBe(2);
     expect(stats.prsLast1w).toBe(1);
     expect(stats.prAuthorsLast4w).toBe(2);
+    // (10+1) and (30+4), both inside 4 weeks.
+    expect(stats.avgPrSizeLast4w).toBe(23);
   });
 
   it('throws a loud PullRequestFetchError when GraphQL fails', async () => {

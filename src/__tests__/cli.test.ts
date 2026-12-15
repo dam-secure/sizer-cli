@@ -28,10 +28,14 @@ describe('makeProgram (commander wiring)', () => {
     const longs = program.options.map((o) => o.long);
     expect(longs).toContain('--scope');
     expect(longs).toContain('--list-only');
+    expect(longs).toContain('--authors');
+    expect(longs).toContain('--input');
+    expect(longs).toContain('--dump');
     expect(longs).toContain('--no-activity');
     expect(longs).toContain('--format');
     expect(longs).toContain('--concurrency');
     expect(longs).toContain('--interactive');
+    expect(longs).toContain('--repos');
     expect(longs).toContain('--ignore-repos');
     expect(longs).not.toContain('--from');
   });
@@ -41,6 +45,8 @@ describe('makeProgram (commander wiring)', () => {
     const help = program.helpInformation();
     expect(help).toContain('damsecure-sizer');
     expect(help).toContain('--list-only');
+    expect(help).toContain('--authors');
+    expect(help).toContain('--repos');
     expect(help).toContain('--ignore-repos');
     expect(help).not.toContain('Commands:');
   });

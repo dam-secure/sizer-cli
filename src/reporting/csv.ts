@@ -89,6 +89,8 @@ export interface RepoSizedRow {
   pr_authors_last_3m: number;
   pr_authors_last_12m: number;
   pr_authors_last_24m: number;
+  /** Mean (additions + deletions) of PRs created in the last 4 weeks. -1 if unavailable. */
+  avg_pr_size_last_4w: number;
 
   // file sizing (still collected via partial clone)
   total_files: number;
@@ -128,6 +130,7 @@ export const SIZED_COLUMNS: ReadonlyArray<keyof RepoSizedRow> = Object.freeze([
   'pr_authors_last_3m',
   'pr_authors_last_12m',
   'pr_authors_last_24m',
+  'avg_pr_size_last_4w',
   'total_files',
   'excluded_global',
   'excluded_repo',
