@@ -166,7 +166,7 @@ published Docker image.
 gh repo clone dam-secure/sizer-cli
 cd sizer-cli
 npm ci
-printf 'GHPAT=github_pat_...\n' > .sizer.env
+echo 'GHPAT=github_pat_...\n' > .sizer.env
 
 npm run --silent dev -- --format csv > sized.csv
 ```
