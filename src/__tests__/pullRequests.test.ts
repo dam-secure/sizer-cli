@@ -194,53 +194,69 @@ describe('aggregateAuthors', () => {
 });
 
 describe('GitHubEnumerator.fetchPullRequestStats', () => {
-  it('paginates GraphQL PR pages and aggregates', async () => {
-    const pages: Array<{ after: string | null; body: unknown }> = [
-      {
-        after: null,
-        body: {
-          data: {
-            repository: {
-              pullRequests: {
-                pageInfo: { hasNextPage: true, endCursor: 'cursor-1' },
-                nodes: [
-                  {
-                    number: 1,
-                    state: 'MERGED',
-                    createdAt: '2026-07-20T00:00:00Z',
-                    additions: 10,
-                    deletions: 1,
-                    author: { login: 'alice' },
-                  },
-                ],
-              },
-            },
+  it('counts 24 months of metadata and diff-stats only the last 4 weeks', async () => {
+    const page = (
+      nodes: unknown[],
+      hasNextPage: boolean,
+      endCursor: string | null
+    ) => ({
+      data: {
+        repository: {
+          pullRequests: {
+            pageInfo: { hasNextPage, endCursor },
+            nodes,
           },
         },
       },
+    });
+    const recent = [
       {
-        after: 'cursor-1',
-        body: {
-          data: {
-            repository: {
-              pullRequests: {
-                pageInfo: { hasNextPage: false, endCursor: null },
-                nodes: [
-                  {
-                    number: 2,
-                    state: 'OPEN',
-                    createdAt: '2026-07-28T00:00:00Z',
-                    additions: 30,
-                    deletions: 4,
-                    author: { login: 'bob' },
-                  },
-                ],
-              },
-            },
-          },
-        },
+        number: 2,
+        state: 'OPEN',
+        createdAt: '2026-07-28T00:00:00Z',
+        additions: 30,
+        deletions: 4,
+        author: { login: 'bob' },
+      },
+      {
+        number: 1,
+        state: 'MERGED',
+        createdAt: '2026-07-20T00:00:00Z',
+        additions: 10,
+        deletions: 1,
+        author: { login: 'alice' },
       },
     ];
+    const within24m = [
+      {
+        number: 3,
+        state: 'MERGED',
+        createdAt: '2026-05-15T00:00:00Z',
+        additions: 500,
+        deletions: 500,
+        author: { login: 'carol' },
+      },
+    ];
+    const olderThan24m = [
+      {
+        number: 4,
+        state: 'MERGED',
+        createdAt: '2024-01-01T00:00:00Z',
+        additions: 9000,
+        deletions: 9000,
+        author: { login: 'dave' },
+      },
+    ];
+
+    const pagesFor = () => [
+      { after: null as string | null, body: page(recent, true, 'cursor-1') },
+      { after: 'cursor-1', body: page(within24m, true, 'cursor-2') },
+      { after: 'cursor-2', body: page(olderThan24m, true, 'cursor-3') },
+    ];
+    const metaPages = pagesFor();
+    const diffPages = pagesFor();
+    const calls: string[] = [];
+    let metaQuery = '';
 
     const fetchMock = (async (input: string | URL | Request, init: RequestInit = {}) => {
       const url =
@@ -253,13 +269,19 @@ describe('GitHubEnumerator.fetchPullRequestStats', () => {
         throw new Error(`unexpected URL ${url}`);
       }
       const payload = JSON.parse(String(init.body ?? '{}')) as {
+        query?: string;
         variables?: { cursor?: string | null };
       };
+      const query = payload.query ?? '';
       const cursor = payload.variables?.cursor ?? null;
-      const page = pages.find((p) => p.after === cursor);
-      if (!page) throw new Error(`no GraphQL page for cursor ${String(cursor)}`);
-      pages.splice(pages.indexOf(page), 1);
-      return new Response(JSON.stringify(page.body), {
+      const kind = query.includes('additions') ? 'diff' : 'meta';
+      if (kind === 'meta' && cursor === null) metaQuery = query;
+      calls.push(`${kind}:${String(cursor)}`);
+      const pages = kind === 'diff' ? diffPages : metaPages;
+      const found = pages.find((p) => p.after === cursor);
+      if (!found) throw new Error(`no ${kind} page for cursor ${String(cursor)}`);
+      pages.splice(pages.indexOf(found), 1);
+      return new Response(JSON.stringify(found.body), {
         status: 200,
         headers: { 'content-type': 'application/json' },
       });
@@ -268,11 +290,96 @@ describe('GitHubEnumerator.fetchPullRequestStats', () => {
     const enumerator = new GitHubEnumerator('ghp_test', { request: { fetch: fetchMock } });
     const stats = await enumerator.fetchPullRequestStats('acme/api', { now: NOW });
 
-    expect(stats.prsLast4w).toBe(2);
+    expect(metaQuery).not.toContain('additions');
+    expect(calls.filter((call) => call.startsWith('meta:'))).toEqual([
+      'meta:null',
+      'meta:cursor-1',
+      'meta:cursor-2',
+    ]);
+    expect(calls.filter((call) => call.startsWith('diff:'))).toEqual([
+      'diff:null',
+      'diff:cursor-1',
+    ]);
     expect(stats.prsLast1w).toBe(1);
+    expect(stats.prsLast4w).toBe(2);
+    expect(stats.prsLast3m).toBe(3);
+    expect(stats.prsLast24m).toBe(3);
     expect(stats.prAuthorsLast4w).toBe(2);
-    // (10+1) and (30+4), both inside 4 weeks.
+    // (30+4) and (10+1). The May PR is outside 4 weeks, so its 1000-line diff is ignored.
     expect(stats.avgPrSizeLast4w).toBe(23);
+  });
+
+  it('stops the author listing at 6 months', async () => {
+    const page = (
+      nodes: unknown[],
+      hasNextPage: boolean,
+      endCursor: string | null
+    ) => ({
+      data: {
+        repository: {
+          pullRequests: {
+            pageInfo: { hasNextPage, endCursor },
+            nodes,
+          },
+        },
+      },
+    });
+    const pages = [
+      {
+        after: null as string | null,
+        body: page(
+          [
+            {
+              number: 1,
+              state: 'MERGED',
+              createdAt: '2026-07-20T00:00:00Z',
+              additions: 10,
+              deletions: 1,
+              author: { login: 'alice' },
+            },
+          ],
+          true,
+          'cursor-1'
+        ),
+      },
+      {
+        after: 'cursor-1',
+        body: page(
+          [
+            {
+              number: 9,
+              state: 'MERGED',
+              createdAt: '2024-01-01T00:00:00Z',
+              additions: 1,
+              deletions: 1,
+              author: { login: 'old' },
+            },
+          ],
+          true,
+          'cursor-2'
+        ),
+      },
+    ];
+    const calls: Array<string | null> = [];
+    const fetchMock = (async (_input: string | URL | Request, init: RequestInit = {}) => {
+      const payload = JSON.parse(String(init.body ?? '{}')) as {
+        variables?: { cursor?: string | null };
+      };
+      const cursor = payload.variables?.cursor ?? null;
+      calls.push(cursor);
+      const found = pages.find((p) => p.after === cursor);
+      if (!found) throw new Error(`no page for cursor ${String(cursor)}`);
+      return new Response(JSON.stringify(found.body), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as unknown as typeof fetch;
+
+    const enumerator = new GitHubEnumerator('ghp_test', { request: { fetch: fetchMock } });
+    const nodes = await enumerator.listPullRequests('acme/api', { now: NOW });
+
+    expect(calls).toEqual([null, 'cursor-1']);
+    expect(nodes.map((node) => node.number)).toEqual([1]);
   });
 
   it('throws a loud PullRequestFetchError when GraphQL fails', async () => {

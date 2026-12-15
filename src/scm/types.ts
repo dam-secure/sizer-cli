@@ -79,10 +79,19 @@ export interface ScmEnumerator {
   ): Promise<PullRequestStats>;
 
   /**
-   * Optional: list every PR on a repo (for author aggregation).
+   * Optional: prove pull-request read access with a single PR, before cloning.
+   * GitHub implements this so sizing does not download PR history twice.
+   */
+  probePullRequestAccess?(fullName: string): Promise<void>;
+
+  /**
+   * Optional: list PRs in the author-report window (last 6 months).
    * GitHub implements this; other providers leave it undefined in v1.
    */
-  listPullRequests?(fullName: string): Promise<PullRequestNode[]>;
+  listPullRequests?(
+    fullName: string,
+    opts?: { now?: Date }
+  ): Promise<PullRequestNode[]>;
 }
 
 export function isPullRequestCapable(

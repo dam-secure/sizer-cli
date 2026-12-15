@@ -168,8 +168,16 @@ async function runLiveFetch(
     return { ...result, graph: emptyGraph };
   }
 
-  // Fail fast on PR access before fan-out.
-  await enumerator.listPullRequests(included[0].full_name);
+  // Fail fast on PR access before fan-out. A one-PR probe avoids downloading
+  // the first repo's history twice.
+  if (enumerator.probePullRequestAccess) {
+    await enumerator.probePullRequestAccess(included[0].full_name);
+  } else {
+    await enumerator.listPullRequests(
+      included[0].full_name,
+      options.now ? { now: options.now } : undefined
+    );
+  }
 
   const reporter: ProgressReporter = options.quiet
     ? QUIET_REPORTER
@@ -188,7 +196,11 @@ async function runLiveFetch(
         const index = ++nextIndex;
         const t0 = Date.now();
         reporter.repoStart(index, included.length, row.full_name);
-        const pullRequests = await listRepoPrs(enumerator, row.full_name);
+        const pullRequests = await listRepoPrs(
+          enumerator,
+          row.full_name,
+          options.now
+        );
         graphRepos.push({ fullName: row.full_name, pullRequests });
         reporter.repoDone(
           index,
@@ -257,9 +269,10 @@ async function listRepoPrs(
   enumerator: ScmEnumerator & {
     listPullRequests: NonNullable<ScmEnumerator['listPullRequests']>;
   },
-  fullName: string
+  fullName: string,
+  now: Date | undefined
 ): Promise<PullRequestNode[]> {
-  return enumerator.listPullRequests(fullName);
+  return enumerator.listPullRequests(fullName, now ? { now } : undefined);
 }
 
 async function finalise(

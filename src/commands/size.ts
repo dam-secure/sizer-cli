@@ -4,9 +4,10 @@
  *   parse args                           →  preflight (token, git, redactor)
  *                                         →  enumerate repos via SCM
  *   apply default included + ignored repos + optional interactive deselect
+ *                                         →  one-PR access probe (no history walk)
  *                                         →  pLimit(5) per repo:
  *                                              fetchPullRequestStats (GitHub GraphQL)
- *                                              partialClone
+ *                                              partialClone, overlapping the PR fetch
  *                                              analyseFiles
  *                                              analyseActivity (skipped if --no-activity)
  *                                              releaseRepo (always)
@@ -145,8 +146,9 @@ export async function runSizeCommand(
   }
 
   // Fail fast on PR access before cloning anything. Missing Pull requests: Read
-  // must be a loud error, not an empty PR column.
-  await fetchPrStats(enumerator, included[0].full_name, options.now);
+  // must be a loud error, not an empty PR column. This is a one-PR probe on
+  // GitHub; the history walk happens once per repo, overlapping the clone.
+  await assertPullRequestAccess(enumerator, included[0].full_name, options.now);
 
   // 2. Workspace + cleanup wiring.
   const workspace = await createWorkspace();
@@ -349,6 +351,24 @@ async function sizeOneRepo(
   } finally {
     await workspace.releaseRepo(repoDir);
   }
+}
+
+async function assertPullRequestAccess(
+  enumerator: ScmEnumerator,
+  fullName: string,
+  now: Date | undefined
+): Promise<void> {
+  if (!isPullRequestCapable(enumerator)) {
+    throw new PullRequestFetchError(
+      `Pull-request sizing is not supported for this SCM provider. ` +
+        `GitHub PATs require Repository permission "Pull requests: Read-only".`
+    );
+  }
+  if (enumerator.probePullRequestAccess) {
+    await enumerator.probePullRequestAccess(fullName);
+    return;
+  }
+  await enumerator.fetchPullRequestStats(fullName, now ? { now } : {});
 }
 
 async function fetchPrStats(

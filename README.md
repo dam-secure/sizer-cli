@@ -92,7 +92,7 @@ docker run --rm \
   --output /out/authors.csv
 ```
 
-`--dump` writes the raw per-repo PR knowledge graph (JSON). Reload it with
+`--dump` writes the per-repo PR graph for the last 6 months (JSON). Reload it with
 `--input` to iterate on reporting without hitting GitHub again (no `GHPAT`
 needed):
 
@@ -300,10 +300,10 @@ columns are derived from each PR's `createdAt`.
 For each included repository, the sizer:
 
 1. Enumerates repositories through the GitHub API.
-2. Fetches all pull requests via the GitHub GraphQL API (open, closed, and
-   merged).
+2. Fetches pull requests created in the last 24 months (open, closed, and
+   merged). `additions` and `deletions` are requested only for the last 4 weeks.
 3. Aggregates PR and author counts over 1w / 4w / 3m / 12m / 24m windows, and the mean PR size (`additions + deletions`) over the last 4 weeks.
-4. Partial-clones each selected repo with `--filter=blob:none --no-checkout`.
+4. Partial-clones each selected repo with `--filter=blob:none --no-checkout`, overlapping the pull-request fetch.
 5. Counts paths from git tree metadata.
 6. Applies Dam Secure's global ignore patterns.
 7. Applies repo-local `.damsecure-ignore` patterns if present.

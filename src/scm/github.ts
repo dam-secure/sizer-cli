@@ -15,7 +15,6 @@ import { throttling } from '@octokit/plugin-throttling';
 import { retry } from '@octokit/plugin-retry';
 import {
   aggregatePullRequests,
-  EMPTY_PR_STATS,
   PullRequestFetchError,
   type PullRequestNode,
   type PullRequestStats,
@@ -31,8 +30,21 @@ import type {
 const ThrottledOctokit = Octokit.plugin(throttling, retry);
 
 const PR_PAGE_SIZE = 100;
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+/** Longest count window in `aggregatePullRequests` (24 months of 30-day months). */
+const COUNT_WINDOW_DAYS = 730;
+/** Window for `avgPrSizeLast4w`. Diff stats are requested only inside this window. */
+const SIZE_WINDOW_DAYS = 28;
+/** Window for `aggregateAuthors`. `--authors` does not page past it. */
+const AUTHOR_WINDOW_DAYS = 180;
 
-const PULL_REQUESTS_QUERY = `
+/**
+ * `additions` and `deletions` make GitHub compute a diff per pull request, which
+ * dominates a full-history walk. Counts use the metadata query. The size query
+ * is the same connection, stopped once `createdAt` falls outside its window.
+ */
+function pullRequestsQuery(fields: string): string {
+  return `
   query($owner: String!, $name: String!, $cursor: String) {
     repository(owner: $owner, name: $name) {
       pullRequests(first: ${PR_PAGE_SIZE}, after: $cursor, states: [OPEN, CLOSED, MERGED], orderBy: {field: CREATED_AT, direction: DESC}) {
@@ -41,6 +53,23 @@ const PULL_REQUESTS_QUERY = `
           endCursor
         }
         nodes {
+          ${fields}
+        }
+      }
+    }
+  }
+`;
+}
+
+const PULL_REQUESTS_META_QUERY = pullRequestsQuery(`
+          number
+          state
+          createdAt
+          author {
+            login
+          }`);
+
+const PULL_REQUESTS_DIFF_QUERY = pullRequestsQuery(`
           number
           state
           createdAt
@@ -48,8 +77,13 @@ const PULL_REQUESTS_QUERY = `
           deletions
           author {
             login
-          }
-        }
+          }`);
+
+const PULL_REQUEST_PROBE_QUERY = `
+  query($owner: String!, $name: String!) {
+    repository(owner: $owner, name: $name) {
+      pullRequests(first: 1, states: [OPEN, CLOSED, MERGED]) {
+        nodes { number }
       }
     }
   }
@@ -174,49 +208,109 @@ export class GitHubEnumerator implements ScmEnumerator {
   }
 
   /**
-   * Paginate every PR on `owner/repo` via GraphQL.
+   * One cheap read to prove the token can see pull requests, before any clone.
+   * A full history walk here would delay every repo by the slowest query.
+   */
+  async probePullRequestAccess(fullName: string): Promise<void> {
+    const { owner, name } = splitFullName(fullName);
+    try {
+      await this.client.graphql(PULL_REQUEST_PROBE_QUERY, { owner, name });
+    } catch (err) {
+      if (err instanceof PullRequestFetchError) throw err;
+      throw mapPullRequestFetchError(err, fullName);
+    }
+  }
+
+  /**
+   * Pull requests in the author-report window (last 6 months), newest first,
+   * including diff stats. Older history is not fetched.
    * Requires a fine-grained PAT with **Pull requests: Read** (or classic `repo`).
    */
-  async listPullRequests(fullName: string): Promise<PullRequestNode[]> {
-    const slash = fullName.indexOf('/');
-    if (slash <= 0 || slash === fullName.length - 1) {
-      throw new PullRequestFetchError(
-        `Cannot fetch pull requests for invalid repository name "${fullName}".`
-      );
-    }
-    const owner = fullName.slice(0, slash);
-    const name = fullName.slice(slash + 1);
+  async listPullRequests(
+    fullName: string,
+    options: { now?: Date } = {}
+  ): Promise<PullRequestNode[]> {
+    const nowMs = (options.now ?? new Date()).getTime();
+    const cutoff = nowMs - AUTHOR_WINDOW_DAYS * MS_PER_DAY;
+    const nodes = await this.paginatePullRequests(
+      fullName,
+      PULL_REQUESTS_DIFF_QUERY,
+      cutoff
+    );
+    return nodes.filter((node) => {
+      const createdMs = Date.parse(node.createdAt);
+      return !Number.isNaN(createdMs) && createdMs >= cutoff;
+    });
+  }
 
+  /**
+   * Count windows walk metadata only, and stop at 24 months.
+   * Diff stats are a second walk that stops at 4 weeks.
+   * The two walks run together. Requires **Pull requests: Read**.
+   */
+  async fetchPullRequestStats(
+    fullName: string,
+    options: { now?: Date } = {}
+  ): Promise<PullRequestStats> {
+    const now = options.now ?? new Date();
+    const nowMs = now.getTime();
+    const [meta, sized] = await Promise.all([
+      this.paginatePullRequests(
+        fullName,
+        PULL_REQUESTS_META_QUERY,
+        nowMs - COUNT_WINDOW_DAYS * MS_PER_DAY
+      ),
+      this.paginatePullRequests(
+        fullName,
+        PULL_REQUESTS_DIFF_QUERY,
+        nowMs - SIZE_WINDOW_DAYS * MS_PER_DAY
+      ),
+    ]);
+    const stats = aggregatePullRequests(meta, { now });
+    if (sized.length === 0) return stats;
+    const sizeOnly = aggregatePullRequests(sized, { now });
+    return { ...stats, avgPrSizeLast4w: sizeOnly.avgPrSizeLast4w };
+  }
+
+  /**
+   * Pages are newest-first. `stopBeforeMs` ends the walk once a page contains
+   * a pull request created strictly before that instant. That pull request is
+   * still returned; callers filter it out of the window.
+   */
+  private async paginatePullRequests(
+    fullName: string,
+    query: string,
+    stopBeforeMs: number | null
+  ): Promise<PullRequestNode[]> {
+    const { owner, name } = splitFullName(fullName);
     try {
       const nodes: PullRequestNode[] = [];
       let cursor: string | null = null;
       let hasNextPage = true;
 
       while (hasNextPage) {
-        const data = (await this.client.graphql(PULL_REQUESTS_QUERY, {
+        const data = (await this.client.graphql(query, {
           owner,
           name,
           cursor,
         })) as PullRequestsQueryResult;
 
         const repo = data.repository;
-        if (!repo) {
-          return [];
-        }
+        if (!repo) return [];
 
+        let crossedCutoff = false;
         for (const node of repo.pullRequests.nodes) {
           if (!node) continue;
-          nodes.push({
-            number: node.number,
-            state: normalizePrState(node.state),
-            createdAt: node.createdAt,
-            authorLogin: node.author?.login ?? null,
-            additions: node.additions ?? 0,
-            deletions: node.deletions ?? 0,
-          });
+          nodes.push(toPullRequestNode(node));
+          if (
+            stopBeforeMs !== null &&
+            isOlderThan(node.createdAt, stopBeforeMs)
+          ) {
+            crossedCutoff = true;
+          }
         }
 
-        hasNextPage = repo.pullRequests.pageInfo.hasNextPage;
+        hasNextPage = repo.pullRequests.pageInfo.hasNextPage && !crossedCutoff;
         cursor = repo.pullRequests.pageInfo.endCursor;
       }
 
@@ -225,19 +319,6 @@ export class GitHubEnumerator implements ScmEnumerator {
       if (err instanceof PullRequestFetchError) throw err;
       throw mapPullRequestFetchError(err, fullName);
     }
-  }
-
-  /**
-   * Paginate every PR on `owner/repo` via GraphQL and aggregate sizing facts.
-   * Requires a fine-grained PAT with **Pull requests: Read** (or classic `repo`).
-   */
-  async fetchPullRequestStats(
-    fullName: string,
-    options: { now?: Date } = {}
-  ): Promise<PullRequestStats> {
-    const nodes = await this.listPullRequests(fullName);
-    if (nodes.length === 0) return { ...EMPTY_PR_STATS };
-    return aggregatePullRequests(nodes, { now: options.now });
   }
 
   private toListing(repo: GitHubRepo): RepoListing {
@@ -265,6 +346,32 @@ function ownerOf(fullName: string): string {
   return fullName.split('/')[0]?.toLowerCase() ?? '';
 }
 
+function splitFullName(fullName: string): { owner: string; name: string } {
+  const slash = fullName.indexOf('/');
+  if (slash <= 0 || slash === fullName.length - 1) {
+    throw new PullRequestFetchError(
+      `Cannot fetch pull requests for invalid repository name "${fullName}".`
+    );
+  }
+  return { owner: fullName.slice(0, slash), name: fullName.slice(slash + 1) };
+}
+
+function toPullRequestNode(node: PullRequestGraphqlNode): PullRequestNode {
+  return {
+    number: node.number,
+    state: normalizePrState(node.state ?? 'CLOSED'),
+    createdAt: node.createdAt,
+    authorLogin: node.author?.login ?? null,
+    additions: node.additions ?? 0,
+    deletions: node.deletions ?? 0,
+  };
+}
+
+function isOlderThan(createdAt: string, stopBeforeMs: number): boolean {
+  const createdMs = Date.parse(createdAt);
+  return !Number.isNaN(createdMs) && createdMs < stopBeforeMs;
+}
+
 interface GitHubRepo {
   full_name: string;
   clone_url?: string;
@@ -283,16 +390,18 @@ interface PullRequestsQueryResult {
         hasNextPage: boolean;
         endCursor: string | null;
       };
-      nodes: Array<{
-        number: number;
-        state: string;
-        createdAt: string;
-        additions: number;
-        deletions: number;
-        author: { login: string } | null;
-      } | null>;
+      nodes: Array<PullRequestGraphqlNode | null>;
     };
   } | null;
+}
+
+interface PullRequestGraphqlNode {
+  number: number;
+  state?: string;
+  createdAt: string;
+  additions?: number | null;
+  deletions?: number | null;
+  author?: { login: string } | null;
 }
 
 function normalizePrState(state: string): PullRequestState {
