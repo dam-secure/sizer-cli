@@ -23,6 +23,7 @@ import {
 import type {
   EnumerateOptions,
   RepoListing,
+  ScmAuthCheckResult,
   ScmEnumerator,
   ScmScope,
 } from './types.js';
@@ -160,6 +161,15 @@ export class GitHubEnumerator implements ScmEnumerator {
     });
   }
 
+  async checkAuth(): Promise<ScmAuthCheckResult> {
+    try {
+      const user = await this.client.rest.users.getAuthenticated();
+      return { provider: 'github', login: user.data.login };
+    } catch (err) {
+      throw mapGitHubError(err, { provider: 'github', type: 'all' });
+    }
+  }
+
   async enumerate(
     scope: ScmScope,
     opts: EnumerateOptions
@@ -269,7 +279,11 @@ export class GitHubEnumerator implements ScmEnumerator {
     const stats = aggregatePullRequests(meta, { now });
     if (sized.length === 0) return stats;
     const sizeOnly = aggregatePullRequests(sized, { now });
-    return { ...stats, avgPrSizeLast4w: sizeOnly.avgPrSizeLast4w };
+    return {
+      ...stats,
+      avgPrSizeLast4w: sizeOnly.avgPrSizeLast4w,
+      medianPrSizeLast4w: sizeOnly.medianPrSizeLast4w,
+    };
   }
 
   /**

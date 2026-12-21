@@ -1,11 +1,12 @@
 /**
  * Allow-list (`--repos`) and skip-list (`--ignore-repos`) applied after
- * enumeration. Names are exact `owner/repo` strings, compared case-insensitively.
+ * enumeration. Names are exact `owner/repo` or `project/repo` strings,
+ * compared case-insensitively. Azure project names may contain spaces.
  */
 
 import type { RepoListRow } from '../reporting/csv.js';
 
-const FULL_NAME_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
+const FULL_NAME_RE = /^[^,/]+\/[^,/]+$/;
 
 export function parseIgnoredRepos(raw: string | undefined): Set<string> {
   return parseRepoList(raw, '--ignore-repos');
@@ -23,12 +24,12 @@ export function parseRepoList(
     const repo = part.trim();
     if (!repo) {
       throw new Error(
-        `${flag} contains an empty entry. Use comma-separated owner/repo names, e.g. "acme/api,acme/web".`
+        `${flag} contains an empty entry. Use comma-separated repository names, e.g. "acme/api,acme/web".`
       );
     }
     if (!FULL_NAME_RE.test(repo)) {
       throw new Error(
-        `${flag} entries must be full repository names like "owner/repo" (got "${repo}").`
+        `${flag} entries must be full repository names like "owner/repo" or "project/repo" (got "${repo}").`
       );
     }
     repos.add(normaliseRepoName(repo));
@@ -72,7 +73,7 @@ export function assertExplicitReposVisible(
   const missing = [...includeRepos].filter((name) => !knownNames.has(name)).sort();
   if (missing.length === 0) return;
   throw new Error(
-    `--repos not found: ${missing.join(', ')}. Check the owner/repo name, --scope, and that the token can see the repository.`
+    `--repos not found: ${missing.join(', ')}. Check the repository name, --scope, and that the token can see the repository.`
   );
 }
 

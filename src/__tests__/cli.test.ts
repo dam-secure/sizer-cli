@@ -37,6 +37,8 @@ describe('makeProgram (commander wiring)', () => {
     expect(longs).toContain('--interactive');
     expect(longs).toContain('--repos');
     expect(longs).toContain('--ignore-repos');
+    expect(longs).toContain('--provider');
+    expect(longs).toContain('--check-auth');
     expect(longs).not.toContain('--from');
   });
 
@@ -55,5 +57,6 @@ describe('makeProgram (commander wiring)', () => {
     const program = makeProgram();
     const fmt = program.options.find((o) => o.long === '--format')!;
     expect(fmt.argChoices?.sort()).toEqual(['csv', 'table']);
+    expect(fmt.defaultValue).toBe('csv');
   });
 });

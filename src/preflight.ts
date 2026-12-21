@@ -8,8 +8,12 @@ import { promisify } from 'node:util';
 const execFileAsync = promisify(execFile);
 
 export const ENV_TOKEN = 'GHPAT';
+export const ENV_AZURE_PAT = 'AZURE_DEVOPS_PAT';
+export const ENV_AZURE_ORG = 'AZURE_DEVOPS_ORG';
 /** Gitignored file in the working directory. Docker reads it with --env-file. */
 export const SIZER_ENV_FILENAME = '.sizer.env';
+
+const SIZER_ENV_KEYS = [ENV_TOKEN, ENV_AZURE_PAT, ENV_AZURE_ORG] as const;
 
 export class PreflightError extends Error {
   constructor(message: string) {
@@ -19,7 +23,8 @@ export class PreflightError extends Error {
 }
 
 export interface PreflightResult {
-  token: string;
+  /** GitHub PAT when one was resolved. Azure credentials stay in the environment. */
+  token?: string;
 }
 
 export interface PreflightOptions {
@@ -52,15 +57,15 @@ export async function preflight(
         : join(process.cwd(), SIZER_ENV_FILENAME);
   await loadSizerEnv(env, envFile);
 
-  const token = resolveToken(options.tokenFlag, env);
   installLogRedactor();
   await ensureGitAvailable(options.checkGit);
 
-  return { token };
+  const token = options.tokenFlag || env[ENV_TOKEN] || undefined;
+  return token ? { token } : {};
 }
 
 /**
- * Fill `GHPAT` from `.sizer.env` when it is not already set.
+ * Fill known sizer keys from `.sizer.env` when they are not already set.
  * `--token` and an existing environment variable both win.
  * A missing file is ignored.
  */
@@ -68,7 +73,6 @@ export async function loadSizerEnv(
   env: NodeJS.ProcessEnv,
   envFile?: string | null
 ): Promise<void> {
-  if (env[ENV_TOKEN]) return;
   const path =
     envFile === undefined ? join(process.cwd(), SIZER_ENV_FILENAME) : envFile;
   if (!path) return;
@@ -84,25 +88,43 @@ export async function loadSizerEnv(
     );
   }
 
-  const token = parseSizerEnv(content);
-  if (token) env[ENV_TOKEN] = token;
+  const parsed = parseSizerEnvVars(content);
+  for (const key of SIZER_ENV_KEYS) {
+    if (env[key]) continue;
+    const value = parsed[key];
+    if (value) env[key] = value;
+  }
+}
+
+/**
+ * Pull known keys out of a small env file. Other lines are ignored.
+ * `GHPAT=...` is the form Docker's `--env-file` accepts. `export GHPAT=...`
+ * is accepted here for a local run, but Docker rejects that line.
+ */
+export function parseSizerEnvVars(
+  content: string
+): Partial<Record<(typeof SIZER_ENV_KEYS)[number], string>> {
+  const parsed: Partial<Record<(typeof SIZER_ENV_KEYS)[number], string>> = {};
+  for (const rawLine of content.split('\n')) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const match = line.match(
+      /^(?:export\s+)?(GHPAT|AZURE_DEVOPS_PAT|AZURE_DEVOPS_ORG)\s*=\s*(.*)$/
+    );
+    if (!match) continue;
+    const key = match[1] as (typeof SIZER_ENV_KEYS)[number];
+    const value = unquoteEnvValue(match[2].trim());
+    if (value.length > 0) parsed[key] = value;
+  }
+  return parsed;
 }
 
 /**
  * Pull `GHPAT` out of a small env file. Other lines are ignored.
- * `GHPAT=...` is the form Docker's `--env-file` accepts. `export GHPAT=...`
- * is accepted here for a local run, but Docker rejects that line.
+ * Kept for callers that only need the GitHub token.
  */
 export function parseSizerEnv(content: string): string | undefined {
-  for (const rawLine of content.split('\n')) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith('#')) continue;
-    const match = line.match(/^(?:export\s+)?GHPAT\s*=\s*(.*)$/);
-    if (!match) continue;
-    const token = unquoteEnvValue(match[1].trim());
-    if (token.length > 0) return token;
-  }
-  return undefined;
+  return parseSizerEnvVars(content)[ENV_TOKEN];
 }
 
 function unquoteEnvValue(value: string): string {
@@ -165,8 +187,17 @@ let redactorInstalled = false;
  */
 export const REDACT_PATTERN = /x-access-token:[^@\s'"`]+@/g;
 
+/**
+ * Azure DevOps clone URLs carry the PAT as the HTTP password:
+ * `https://:<pat>@dev.azure.com/...` or `https://pat:<pat>@dev.azure.com/...`.
+ */
+export const AZURE_REDACT_PATTERN =
+  /(https:\/\/[^\/:@\s'"`]*:)[^@\s'"`]+@(dev\.azure\.com)/gi;
+
 export function redactString(input: string): string {
-  return input.replace(REDACT_PATTERN, 'x-access-token:***@');
+  return input
+    .replace(REDACT_PATTERN, 'x-access-token:***@')
+    .replace(AZURE_REDACT_PATTERN, '$1***@$2');
 }
 
 /**

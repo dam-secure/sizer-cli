@@ -19,12 +19,15 @@ import {
   installLogRedactor,
   loadSizerEnv,
   parseSizerEnv,
+  parseSizerEnvVars,
   preflight,
   redactString,
   resolveToken,
   PreflightError,
   REDACT_PATTERN,
   ENV_TOKEN,
+  ENV_AZURE_PAT,
+  ENV_AZURE_ORG,
   __resetRedactor,
 } from '../preflight.js';
 
@@ -89,6 +92,39 @@ describe('loadSizerEnv', () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it('loads Azure keys even when GHPAT is already set', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'sizer-env-'));
+    const envFile = join(dir, '.sizer.env');
+    try {
+      await writeFile(
+        envFile,
+        'GHPAT=github_pat_from_file\nAZURE_DEVOPS_ORG=acme\nAZURE_DEVOPS_PAT=azure_pat_from_file\n',
+        'utf8'
+      );
+      const env: NodeJS.ProcessEnv = { [ENV_TOKEN]: 'already-set' };
+      await loadSizerEnv(env, envFile);
+      expect(env[ENV_TOKEN]).toBe('already-set');
+      expect(env[ENV_AZURE_ORG]).toBe('acme');
+      expect(env[ENV_AZURE_PAT]).toBe('azure_pat_from_file');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('parseSizerEnvVars', () => {
+  it('reads GitHub and Azure keys from one file', () => {
+    expect(
+      parseSizerEnvVars(
+        'GHPAT=gh\nAZURE_DEVOPS_ORG=acme\nAZURE_DEVOPS_PAT="ado"\n'
+      )
+    ).toEqual({
+      GHPAT: 'gh',
+      AZURE_DEVOPS_ORG: 'acme',
+      AZURE_DEVOPS_PAT: 'ado',
+    });
+  });
 });
 
 describe('preflight', () => {
@@ -136,6 +172,15 @@ describe('redactString / REDACT_PATTERN', () => {
     expect(redactString('clone failed: connection refused')).toBe(
       'clone failed: connection refused'
     );
+  });
+
+  it('replaces Azure DevOps clone URL passwords with ***', () => {
+    expect(
+      redactString('https://:azure_pat@dev.azure.com/acme/proj/_git/api')
+    ).toBe('https://:***@dev.azure.com/acme/proj/_git/api');
+    expect(
+      redactString('https://pat:azure_pat@dev.azure.com/acme/proj/_git/api')
+    ).toBe('https://pat:***@dev.azure.com/acme/proj/_git/api');
   });
 
   it('REDACT_PATTERN matches only the credential portion', () => {

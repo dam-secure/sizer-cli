@@ -30,6 +30,7 @@ process.on('warning', (warning) => {
 
 import { Command, Option } from 'commander';
 import { runAuthorsCommand } from './commands/authors.js';
+import { runCheckAuthCommand } from './commands/checkAuth.js';
 import { runListCommand } from './commands/list.js';
 import { runSizeCommand } from './commands/size.js';
 import { enableDebugLog } from './debugLog.js';
@@ -46,9 +47,20 @@ function makeProgram(): Command {
     .version(VERSION)
     .option(
       '-s, --scope <spec>',
-      'GitHub owner/login to include, e.g. "acme" or "john-smith" (default: all visible repos, acme+john-smith)'
+      'GitHub owner or Azure DevOps project to include (default: all visible repos)'
     )
-    .option('-t, --token <pat>', 'GitHub PAT (or env GHPAT, or .sizer.env)')
+    .option('-t, --token <pat>', 'PAT (GitHub: env GHPAT; Azure: env AZURE_DEVOPS_PAT with --provider azure)')
+    .addOption(
+      new Option(
+        '--provider <name>',
+        'SCM provider: github or azure. Required only when both credentials are present'
+      ).choices(['github', 'azure'])
+    )
+    .option(
+      '--check-auth',
+      'verify credentials; for Azure DevOps, list projects visible to the token',
+      false
+    )
     .option('--list-only', 'enumerate repos and write the list CSV to stdout without cloning', false)
     .option(
       '--authors',
@@ -67,13 +79,14 @@ function makeProgram(): Command {
     .addOption(
       new Option('--format <fmt>', 'csv | table')
         .choices(['csv', 'table'])
+        .default('csv')
     )
     .option('-i, --interactive', 'show a checkbox prompt to deselect repos before sizing (requires a TTY)', false)
     .option(
       '--repos <repos>',
-      'comma-separated owner/repo names to size; only these repos are included'
+      'comma-separated owner/repo or project/repo names to size; only these repos are included'
     )
-    .option('--ignore-repos <repos>', 'comma-separated owner/repo names to skip before sizing')
+    .option('--ignore-repos <repos>', 'comma-separated owner/repo or project/repo names to skip before sizing')
     .option('--no-activity', 'skip git log calls (sizing only)')
     .option('-c, --concurrency <n>', 'parallel repos (default 5)', (v) => parseInt(v, 10))
     .option('-q, --quiet', 'suppress per-repo progress lines on stderr', false)
@@ -91,10 +104,20 @@ function makeProgram(): Command {
       if (opts.debug) enableDebugLog();
     })
     .action(async (opts) => {
+      if (opts.checkAuth) {
+        await runCheckAuthCommand({
+          provider: opts.provider,
+          token: opts.token,
+          quiet: opts.quiet,
+        });
+        return;
+      }
+
       if (opts.listOnly) {
         await runListCommand({
           scope: opts.scope,
           token: opts.token,
+          provider: opts.provider,
           repos: opts.repos,
           ignoreRepos: opts.ignoreRepos,
           includeArchived: opts.includeArchived,
@@ -115,6 +138,7 @@ function makeProgram(): Command {
         await runAuthorsCommand({
           scope: opts.scope,
           token: opts.token,
+          provider: opts.provider,
           output: opts.output,
           dump: opts.dump,
           input: opts.input,
@@ -133,6 +157,7 @@ function makeProgram(): Command {
       await runSizeCommand({
         scope: opts.scope,
         token: opts.token,
+        provider: opts.provider,
         output: opts.output,
         format: opts.format,
         concurrency: opts.concurrency,

@@ -35,12 +35,19 @@ vi.mock('../scm/factory.js', async (importActual) => {
   const actual: typeof import('../scm/factory.js') = await importActual();
   return {
     ...actual,
-    createEnumerator: vi.fn(),
+    createSession: vi.fn(),
   };
 });
 
-import { createEnumerator } from '../scm/factory.js';
+import { createSession } from '../scm/factory.js';
 import type { ScmEnumerator } from '../scm/types.js';
+
+function mockSession(enumerator: ScmEnumerator): void {
+  vi.mocked(createSession).mockReturnValue({
+    credentials: { provider: 'github', token: 'ghp_fake_for_test' },
+    enumerator,
+  });
+}
 
 describe('runSizeCommand — end-to-end against a local bare fixture', () => {
   let bareRepoPath: string;
@@ -115,14 +122,16 @@ describe('runSizeCommand — end-to-end against a local bare fixture', () => {
         prAuthorsLast12m: 2,
         prAuthorsLast24m: 2,
         avgPrSizeLast4w: 240,
+        medianPrSizeLast4w: 180,
       }),
     };
-    vi.mocked(createEnumerator).mockReturnValue(fakeEnumerator);
+    mockSession(fakeEnumerator);
 
     const outputPath = join(workTreePath, 'sized.csv');
     process.env.GHPAT = 'ghp_fake_for_test';
     const result = await runSizeCommand({
       scope: 'acme',
+      provider: 'github',
       output: outputPath,
       format: 'csv',
       ignoreRepos: 'acme/ignored',
@@ -142,6 +151,7 @@ describe('runSizeCommand — end-to-end against a local bare fixture', () => {
     expect(row.activity_unavailable).toBe(false);
     expect(row.prs_last_4w).toBe(2);
     expect(row.avg_pr_size_last_4w).toBe(240);
+    expect(row.median_pr_size_last_4w).toBe(180);
     expect(row.prs_last_24m).toBe(3);
     expect(row.last_pr_at).toBe('2026-07-01T00:00:00Z');
     // Activity columns should NOT be -1 since we have 1 commit.
@@ -203,13 +213,15 @@ describe('runSizeCommand — end-to-end against a local bare fixture', () => {
         prAuthorsLast12m: 0,
         prAuthorsLast24m: 0,
         avgPrSizeLast4w: 0,
+        medianPrSizeLast4w: 0,
       }),
     };
-    vi.mocked(createEnumerator).mockReturnValue(fakeEnumerator);
+    mockSession(fakeEnumerator);
 
     process.env.GHPAT = 'ghp_fake_for_test';
     const result = await runSizeCommand({
       scope: 'acme',
+      provider: 'github',
       format: 'csv',
       quiet: true,
       repos: 'acme/api',
@@ -224,23 +236,24 @@ describe('runSizeCommand — end-to-end against a local bare fixture', () => {
     const fakeEnumerator: ScmEnumerator = {
       enumerate: async () => [],
     };
-    vi.mocked(createEnumerator).mockClear();
-    vi.mocked(createEnumerator).mockReturnValue(fakeEnumerator);
+    vi.mocked(createSession).mockClear();
+    mockSession(fakeEnumerator);
 
     const stderrWrite = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
 
     process.env.GHPAT = 'ghp_fake_for_test';
     try {
       const result = await runSizeCommand({
+        provider: 'github',
         format: 'csv',
         output: join(workTreePath, 'default-scope-sized.csv'),
       });
 
       expect(result.rows).toEqual([]);
-      expect(createEnumerator).toHaveBeenCalledWith(
-        { provider: 'github', type: 'all' },
-        'ghp_fake_for_test'
-      );
+      expect(createSession).toHaveBeenCalledWith({
+        provider: 'github',
+        token: 'ghp_fake_for_test',
+      });
       expect(stderrWrite).toHaveBeenCalledWith(
         expect.stringContaining('no --scope supplied')
       );
@@ -276,14 +289,16 @@ describe('runSizeCommand — end-to-end against a local bare fixture', () => {
         prAuthorsLast12m: 0,
         prAuthorsLast24m: 0,
         avgPrSizeLast4w: 0,
+        medianPrSizeLast4w: 0,
       }),
     };
-    vi.mocked(createEnumerator).mockReturnValue(fakeEnumerator);
+    mockSession(fakeEnumerator);
 
     process.env.GHPAT = 'ghp_fake_for_test';
     const outputPath = join(workTreePath, 'empty-sized.csv');
     const result = await runSizeCommand({
       scope: 'acme',
+      provider: 'github',
       format: 'csv',
       quiet: true,
       output: outputPath,
@@ -332,6 +347,12 @@ describe('selectListRows', () => {
     expect(selected.map((row) => [row.full_name, row.included])).toEqual([
       ['acme/api', true],
       ['acme/old', true],
+    ]);
+  });
+
+  it('accepts Azure project/repo names that contain spaces', () => {
+    expect([...parseRepoList('Resume Hub/api', '--repos')]).toEqual([
+      'resume hub/api',
     ]);
   });
 

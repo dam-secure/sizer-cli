@@ -42,6 +42,12 @@ export interface PullRequestStats {
    * 0 when the repo has no PRs in that window.
    */
   avgPrSizeLast4w: number;
+  /**
+   * Median (additions + deletions) of PRs created in the last 4 weeks.
+   * Even counts use the mean of the two middle sizes, rounded.
+   * 0 when the repo has no PRs in that window.
+   */
+  medianPrSizeLast4w: number;
 }
 
 /** Placeholder for errored rows that never reached a successful PR fetch. */
@@ -58,6 +64,7 @@ export const UNAVAILABLE_PR_STATS: PullRequestStats = Object.freeze({
   prAuthorsLast12m: -1,
   prAuthorsLast24m: -1,
   avgPrSizeLast4w: -1,
+  medianPrSizeLast4w: -1,
 });
 
 export const EMPTY_PR_STATS: PullRequestStats = Object.freeze({
@@ -73,10 +80,16 @@ export const EMPTY_PR_STATS: PullRequestStats = Object.freeze({
   prAuthorsLast12m: 0,
   prAuthorsLast24m: 0,
   avgPrSizeLast4w: 0,
+  medianPrSizeLast4w: 0,
 });
 
 export interface AggregatePullRequestsOptions {
   now?: Date;
+  /**
+   * When false, count windows still compute but size fields are `-1`.
+   * Azure DevOps does not provide additions/deletions on pull requests.
+   */
+  sizeAvailable?: boolean;
 }
 
 /**
@@ -94,8 +107,12 @@ export function aggregatePullRequests(
   nodes: readonly PullRequestNode[],
   options: AggregatePullRequestsOptions = {}
 ): PullRequestStats {
+  const sizeAvailable = options.sizeAvailable !== false;
+
   if (nodes.length === 0) {
-    return { ...EMPTY_PR_STATS };
+    return sizeAvailable
+      ? { ...EMPTY_PR_STATS }
+      : { ...EMPTY_PR_STATS, avgPrSizeLast4w: -1, medianPrSizeLast4w: -1 };
   }
 
   const nowMs = (options.now ?? new Date()).getTime();
@@ -114,6 +131,7 @@ export function aggregatePullRequests(
   let prsLast12m = 0;
   let prsLast24m = 0;
   let churnLast4w = 0;
+  const sizesLast4w: number[] = [];
   const authors1w = new Set<string>();
   const authors4w = new Set<string>();
   const authors3m = new Set<string>();
@@ -143,7 +161,9 @@ export function aggregatePullRequests(
     }
     if (createdMs >= cutoff4w) {
       prsLast4w += 1;
-      churnLast4w += pr.additions + pr.deletions;
+      const size = pr.additions + pr.deletions;
+      churnLast4w += size;
+      sizesLast4w.push(size);
       if (pr.authorLogin) authors4w.add(pr.authorLogin);
     }
     if (createdMs >= cutoff1w) {
@@ -164,8 +184,22 @@ export function aggregatePullRequests(
     prAuthorsLast3m: authors3m.size,
     prAuthorsLast12m: authors12m.size,
     prAuthorsLast24m: authors24m.size,
-    avgPrSizeLast4w: prsLast4w === 0 ? 0 : Math.round(churnLast4w / prsLast4w),
+    avgPrSizeLast4w: sizeAvailable
+      ? prsLast4w === 0
+        ? 0
+        : Math.round(churnLast4w / prsLast4w)
+      : -1,
+    medianPrSizeLast4w: sizeAvailable ? median(sizesLast4w) : -1,
   };
+}
+
+/** Median of a non-empty set. Even counts average the two middle values. */
+function median(values: readonly number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) return sorted[mid];
+  return Math.round((sorted[mid - 1] + sorted[mid]) / 2);
 }
 
 /** Per-author PR activity over 1w / 1m / 3m / 6m (30-day months). */
@@ -269,11 +303,18 @@ export function aggregateAuthors(
     }
   }
 
+  const sizeAvailable = options.sizeAvailable !== false;
   const rows: AuthorPullRequestStats[] = [];
   for (const [author, acc] of byAuthor) {
-    const avgPrAdditions = Math.round(acc.additions / acc.prs6m);
-    const avgPrDeletions = Math.round(acc.deletions / acc.prs6m);
-    const avgPrSize = Math.round((acc.additions + acc.deletions) / acc.prs6m);
+    const avgPrAdditions = sizeAvailable
+      ? Math.round(acc.additions / acc.prs6m)
+      : -1;
+    const avgPrDeletions = sizeAvailable
+      ? Math.round(acc.deletions / acc.prs6m)
+      : -1;
+    const avgPrSize = sizeAvailable
+      ? Math.round((acc.additions + acc.deletions) / acc.prs6m)
+      : -1;
     rows.push({
       author,
       prsLast1w: acc.prs1w,
@@ -283,18 +324,18 @@ export function aggregateAuthors(
       avgPrAdditions,
       avgPrDeletions,
       avgPrSize,
-      totalAdditions: acc.additions,
-      totalDeletions: acc.deletions,
-      totalLines: acc.additions - acc.deletions,
-      volume1w: acc.churn1w,
-      volume1m: acc.churn1m,
-      volume3m: acc.churn3m,
-      volume6m: acc.churn6m,
+      totalAdditions: sizeAvailable ? acc.additions : -1,
+      totalDeletions: sizeAvailable ? acc.deletions : -1,
+      totalLines: sizeAvailable ? acc.additions - acc.deletions : -1,
+      volume1w: sizeAvailable ? acc.churn1w : -1,
+      volume1m: sizeAvailable ? acc.churn1m : -1,
+      volume3m: sizeAvailable ? acc.churn3m : -1,
+      volume6m: sizeAvailable ? acc.churn6m : -1,
     });
   }
 
   rows.sort((a, b) => {
-    if (a.volume6m !== b.volume6m) return b.volume6m - a.volume6m;
+    if (sizeAvailable && a.volume6m !== b.volume6m) return b.volume6m - a.volume6m;
     if (a.prsLast6m !== b.prsLast6m) return b.prsLast6m - a.prsLast6m;
     return a.author.localeCompare(b.author);
   });

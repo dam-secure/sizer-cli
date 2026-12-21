@@ -18,6 +18,7 @@ import {
   parseScope,
   createEnumerator,
   resolveScope,
+  resolveScopeForProvider,
   ScopeParseError,
 } from '../scm/factory.js';
 import { defaultIncluded } from '../scm/types.js';
@@ -129,6 +130,33 @@ describe('parseScope', () => {
     });
   });
 
+  it('defaults Azure scope to the credential organization', () => {
+    expect(
+      resolveScopeForProvider(undefined, {
+        provider: 'azure',
+        token: 'pat',
+        organization: 'damsecure',
+      })
+    ).toEqual({
+      scope: { provider: 'azure', organization: 'damsecure' },
+      usedDefault: true,
+    });
+    expect(
+      resolveScopeForProvider('Resume Hub', {
+        provider: 'azure',
+        token: 'pat',
+        organization: 'damsecure',
+      })
+    ).toEqual({
+      scope: {
+        provider: 'azure',
+        organization: 'damsecure',
+        project: 'Resume Hub',
+      },
+      usedDefault: false,
+    });
+  });
+
   it('throws on unknown provider', () => {
     expect(() => parseScope('codeberg:org=acme')).toThrow(/codeberg/);
   });
@@ -183,13 +211,43 @@ describe('v2 stubs', () => {
     ).rejects.toThrow(/not implemented/i);
   });
 
-  it('Azure stub throws "not implemented"', async () => {
-    await expect(
-      new AzureDevOpsEnumerator().enumerate(
-        { provider: 'azure', organization: 'foo' },
-        { includeArchived: true, includeForks: true }
-      )
-    ).rejects.toThrow(/not implemented/i);
+  it('Azure enumerator maps organization repositories', async () => {
+    const fetchMock: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes('/_apis/git/repositories')) {
+        return new Response(
+          JSON.stringify({
+            value: [
+              {
+                id: 'r1',
+                name: 'api',
+                defaultBranch: 'refs/heads/main',
+                size: 2048,
+                remoteUrl: 'https://dev.azure.com/foo/Resume Hub/_git/api',
+                isDisabled: false,
+                isFork: false,
+                project: { name: 'Resume Hub' },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      throw new Error(`unexpected ${url}`);
+    };
+
+    const listings = await new AzureDevOpsEnumerator(TOKEN, 'foo', {
+      fetch: fetchMock,
+    }).enumerate(
+      { provider: 'azure', organization: 'foo' },
+      { includeArchived: true, includeForks: true }
+    );
+    expect(listings).toHaveLength(1);
+    expect(listings[0].fullName).toBe('Resume Hub/api');
+    expect(listings[0].defaultBranch).toBe('main');
+    expect(listings[0].sizeKb).toBe(2);
+    expect(listings[0].cloneUrl).toContain('https://:');
+    expect(listings[0].cloneUrl).not.toContain('x-access-token');
   });
 });
 

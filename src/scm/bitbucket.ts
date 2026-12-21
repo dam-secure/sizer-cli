@@ -10,6 +10,8 @@ import type {
 } from './types.js';
 
 export class BitbucketEnumerator implements ScmEnumerator {
+  constructor(_token?: string) {}
+
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   async enumerate(_scope: ScmScope, _opts: EnumerateOptions): Promise<RepoListing[]> {
     throw new Error(

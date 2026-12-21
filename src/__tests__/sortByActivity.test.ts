@@ -22,6 +22,7 @@ function row(overrides: Partial<RepoSizedRow>): RepoSizedRow {
     pr_authors_last_12m: 0,
     pr_authors_last_24m: 0,
     avg_pr_size_last_4w: 0,
+    median_pr_size_last_4w: 0,
     total_files: 10,
     excluded_global: 0,
     excluded_repo: 0,

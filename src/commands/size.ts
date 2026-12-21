@@ -11,7 +11,7 @@
  *                                              analyseFiles
  *                                              analyseActivity (skipped if --no-activity)
  *                                              releaseRepo (always)
- *   render to --format (csv | table)
+ *   render to --format (csv | table; default csv)
  *
  * Concurrency default = 5 (decision D5). Per-repo `try/finally` cleanup. The
  * workspace is destroyed on success, on error, and on SIGINT/SIGTERM.
@@ -26,10 +26,12 @@ import {
   type PullRequestStats,
 } from '../analyse/pullRequests.js';
 import { preflight } from '../preflight.js';
+import { resolveCredentials } from '../scm/credentials.js';
 import {
-  DEFAULT_SCOPE_NOTICE,
-  createEnumerator,
-  resolveScope,
+  assertSizingSupported,
+  createSession,
+  defaultScopeNotice,
+  resolveScopeForProvider,
 } from '../scm/factory.js';
 import {
   isPullRequestCapable,
@@ -69,6 +71,7 @@ export interface SizeCommandOptions {
   scope?: string;
 
   token?: string;
+  provider?: string;
   output?: string;
   format?: SizeOutputFormat;
   concurrency?: number;
@@ -109,15 +112,26 @@ export async function runSizeCommand(
 ): Promise<SizeCommandResult> {
   const includeRepos = parseRepoList(options.repos, '--repos');
   const ignoredRepos = parseIgnoredRepos(options.ignoreRepos);
-  const { token } = await preflight({ tokenFlag: options.token });
+  await preflight({ tokenFlag: options.token });
+  const credentials = resolveCredentials({
+    providerFlag: options.provider,
+    tokenFlag: options.token,
+    env: process.env,
+  });
+  assertSizingSupported(credentials.provider);
 
   // 1. Enumerate and resolve list rows.
-  const { scope, usedDefault } = resolveScope(options.scope);
-  if (usedDefault && !options.quiet) process.stderr.write(DEFAULT_SCOPE_NOTICE);
+  const { scope, usedDefault } = resolveScopeForProvider(
+    options.scope,
+    credentials
+  );
+  if (usedDefault && !options.quiet) {
+    process.stderr.write(defaultScopeNotice(credentials.provider));
+  }
   if (!options.quiet) {
     process.stderr.write('[sizer] enumerating repositories...\n');
   }
-  const enumerator = createEnumerator(scope, token);
+  const { enumerator } = createSession(credentials);
   const repos = await enumerator.enumerate(scope, {
     includeArchived: options.includeArchived ?? true,
     includeForks: options.includeForks ?? true,
@@ -140,7 +154,7 @@ export async function runSizeCommand(
   if (included.length === 0) {
     return await finalise(
       [],
-      options.format ?? defaultFormatFor(options.output),
+      options.format ?? 'csv',
       options
     );
   }
@@ -185,7 +199,7 @@ export async function runSizeCommand(
     const erroredCount = results.filter((r) => r.error.length > 0).length;
     reporter.end(Date.now() - startedAt, results.length, erroredCount);
 
-    const format = options.format ?? defaultFormatFor(options.output);
+    const format = options.format ?? 'csv';
     return await finalise(results, format, options);
   } finally {
     await workspace.destroy();
@@ -225,11 +239,6 @@ async function finalise(
     if (!output.endsWith('\n')) process.stdout.write('\n');
   }
   return { rows, output };
-}
-
-function defaultFormatFor(outputPath: string | undefined): SizeOutputFormat {
-  if (!outputPath) return 'table';
-  return 'csv';
 }
 
 function warnForUnknownIgnoredRepos(
@@ -399,6 +408,7 @@ function prFields(stats: PullRequestStats): Pick<
   | 'pr_authors_last_12m'
   | 'pr_authors_last_24m'
   | 'avg_pr_size_last_4w'
+  | 'median_pr_size_last_4w'
 > {
   return {
     last_pr_at: stats.lastPrAt,
@@ -413,6 +423,7 @@ function prFields(stats: PullRequestStats): Pick<
     pr_authors_last_12m: stats.prAuthorsLast12m,
     pr_authors_last_24m: stats.prAuthorsLast24m,
     avg_pr_size_last_4w: stats.avgPrSizeLast4w,
+    median_pr_size_last_4w: stats.medianPrSizeLast4w,
   };
 }
 

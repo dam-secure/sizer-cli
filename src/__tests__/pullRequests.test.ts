@@ -31,6 +31,16 @@ describe('aggregatePullRequests', () => {
     expect(aggregatePullRequests([], { now: NOW })).toEqual(EMPTY_PR_STATS);
   });
 
+  it('keeps Azure size fields unavailable even when counts exist', () => {
+    const stats = aggregatePullRequests(
+      [pr({ createdAt: '2026-07-28T00:00:00Z', additions: 0, deletions: 0 })],
+      { now: NOW, sizeAvailable: false }
+    );
+    expect(stats.prsLast4w).toBe(1);
+    expect(stats.avgPrSizeLast4w).toBe(-1);
+    expect(stats.medianPrSizeLast4w).toBe(-1);
+  });
+
   it('aggregates window counts and authors', () => {
     const stats = aggregatePullRequests(
       [
@@ -81,6 +91,7 @@ describe('aggregatePullRequests', () => {
     expect(stats.prAuthorsLast24m).toBe(5);
     // Both 4w PRs use the default 10 additions + 2 deletions.
     expect(stats.avgPrSizeLast4w).toBe(12);
+    expect(stats.medianPrSizeLast4w).toBe(12);
   });
 
   it('averages additions + deletions over the last 4 weeks', () => {
@@ -111,6 +122,21 @@ describe('aggregatePullRequests', () => {
     expect(stats.prsLast4w).toBe(2);
     // (2000 + 10) / 2. The May PR is outside the window.
     expect(stats.avgPrSizeLast4w).toBe(1005);
+    expect(stats.medianPrSizeLast4w).toBe(1005);
+  });
+
+  it('keeps the median on the typical PR when one PR is large', () => {
+    const stats = aggregatePullRequests(
+      [
+        pr({ number: 1, createdAt: '2026-07-20T00:00:00Z', additions: 10, deletions: 0 }),
+        pr({ number: 2, createdAt: '2026-07-21T00:00:00Z', additions: 10, deletions: 0 }),
+        pr({ number: 3, createdAt: '2026-07-22T00:00:00Z', additions: 1000, deletions: 0 }),
+      ],
+      { now: NOW }
+    );
+
+    expect(stats.avgPrSizeLast4w).toBe(340);
+    expect(stats.medianPrSizeLast4w).toBe(10);
   });
 
   it('rounds the 4-week average to the nearest line', () => {
@@ -123,10 +149,21 @@ describe('aggregatePullRequests', () => {
     );
 
     expect(stats.avgPrSizeLast4w).toBe(2);
+    expect(stats.medianPrSizeLast4w).toBe(2);
   });
 });
 
 describe('aggregateAuthors', () => {
+  it('marks Azure author size and volume unavailable', () => {
+    const rows = aggregateAuthors(
+      [pr({ authorLogin: 'alice', createdAt: '2026-07-28T00:00:00Z' })],
+      { now: NOW, sizeAvailable: false }
+    );
+    expect(rows[0].prsLast6m).toBe(1);
+    expect(rows[0].avgPrSize).toBe(-1);
+    expect(rows[0].volume6m).toBe(-1);
+  });
+
   it('rolls up 1w/1m/3m/6m counts, avg size, and volume', () => {
     const rows = aggregateAuthors(
       [
@@ -307,6 +344,7 @@ describe('GitHubEnumerator.fetchPullRequestStats', () => {
     expect(stats.prAuthorsLast4w).toBe(2);
     // (30+4) and (10+1). The May PR is outside 4 weeks, so its 1000-line diff is ignored.
     expect(stats.avgPrSizeLast4w).toBe(23);
+    expect(stats.medianPrSizeLast4w).toBe(23);
   });
 
   it('stops the author listing at 6 months', async () => {

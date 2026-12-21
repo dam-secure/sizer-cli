@@ -44,12 +44,58 @@ export interface RepoListing {
  * placeholders so the interface is part of the codebase from day 1 (and
  * callers don't have to be retro-fitted when GitLab/Bitbucket/Azure land).
  */
+export type ScmProviderId = 'github' | 'gitlab' | 'bitbucket' | 'azure';
+
 export type ScmScope =
   | { provider: 'github'; type: 'all' }
   | { provider: 'github'; type: 'owner'; owner: string }
   | { provider: 'gitlab'; group: string }
   | { provider: 'bitbucket'; workspace: string }
   | { provider: 'azure'; organization: string; project?: string };
+
+export interface GitHubCredentials {
+  provider: 'github';
+  token: string;
+}
+
+export interface AzureCredentials {
+  provider: 'azure';
+  token: string;
+  organization: string;
+}
+
+export interface GitLabCredentials {
+  provider: 'gitlab';
+  token: string;
+}
+
+export interface BitbucketCredentials {
+  provider: 'bitbucket';
+  token: string;
+}
+
+export type ScmCredentials =
+  | GitHubCredentials
+  | AzureCredentials
+  | GitLabCredentials
+  | BitbucketCredentials;
+
+export interface ScmAuthCheckResult {
+  provider: ScmProviderId;
+  /** GitHub login, when the provider can report one. */
+  login?: string;
+  /** Azure DevOps organization, when the provider uses one. */
+  organization?: string;
+  /** Azure DevOps project names visible to the token. */
+  projects?: string[];
+  /** Repo count in the first Azure project, when Code Read succeeds. */
+  sampleRepositoryCount?: number;
+}
+
+export interface ScmSession {
+  credentials: ScmCredentials;
+  enumerator: ScmEnumerator;
+}
 
 export interface EnumerateOptions {
   /**
@@ -92,6 +138,12 @@ export interface ScmEnumerator {
     fullName: string,
     opts?: { now?: Date }
   ): Promise<PullRequestNode[]>;
+
+  /**
+   * Optional: prove the credentials can reach the provider.
+   * Phase 1 uses this for `--check-auth`.
+   */
+  checkAuth?(): Promise<ScmAuthCheckResult>;
 }
 
 export function isPullRequestCapable(

@@ -14,12 +14,20 @@ import { GitHubEnumerator } from './github.js';
 import { GitLabEnumerator } from './gitlab.js';
 import { BitbucketEnumerator } from './bitbucket.js';
 import { AzureDevOpsEnumerator } from './azure.js';
-import type { ScmEnumerator, ScmScope } from './types.js';
+import type {
+  ScmCredentials,
+  ScmEnumerator,
+  ScmScope,
+  ScmSession,
+} from './types.js';
 
 export const DEFAULT_SCOPE_SPEC = 'all';
 
 export const DEFAULT_SCOPE_NOTICE =
   '[sizer] no --scope supplied; using all repositories visible to the GitHub token. Use --scope <owner> to restrict enumeration.\n';
+
+export const DEFAULT_AZURE_SCOPE_NOTICE =
+  '[sizer] no --scope supplied; using all repositories visible in the Azure DevOps organization. Use --scope <project> to restrict enumeration.\n';
 
 export class ScopeParseError extends Error {
   constructor(message: string) {
@@ -39,6 +47,53 @@ export function resolveScope(raw?: string): ResolvedScope {
   }
 
   return { scope: parseScope(raw), usedDefault: false };
+}
+
+export function resolveScopeForProvider(
+  raw: string | undefined,
+  credentials: ScmCredentials
+): ResolvedScope {
+  if (credentials.provider !== 'azure') {
+    return resolveScope(raw);
+  }
+
+  if (typeof raw !== 'string' || raw.trim().length === 0) {
+    return {
+      scope: { provider: 'azure', organization: credentials.organization },
+      usedDefault: true,
+    };
+  }
+
+  const trimmed = raw.trim();
+  if (/^azure:/i.test(trimmed)) {
+    const parsed = parseScope(trimmed);
+    if (parsed.provider !== 'azure') {
+      throw new ScopeParseError('Azure scope must use the azure provider.');
+    }
+    return {
+      scope: {
+        provider: 'azure',
+        organization: credentials.organization,
+        ...(parsed.project ? { project: parsed.project } : {}),
+      },
+      usedDefault: false,
+    };
+  }
+
+  return {
+    scope: {
+      provider: 'azure',
+      organization: credentials.organization,
+      project: trimmed,
+    },
+    usedDefault: false,
+  };
+}
+
+export function defaultScopeNotice(
+  provider: ScmCredentials['provider']
+): string {
+  return provider === 'azure' ? DEFAULT_AZURE_SCOPE_NOTICE : DEFAULT_SCOPE_NOTICE;
 }
 
 export function parseScope(raw: string): ScmScope {
@@ -133,6 +188,8 @@ export interface CreateEnumeratorOptions {
   baseUrl?: string;
   /** Forwarded to GitHubEnumerator (test override). */
   request?: { fetch: typeof fetch };
+  /** Forwarded to AzureDevOpsEnumerator (test override). */
+  fetch?: typeof fetch;
 }
 
 export function createEnumerator(
@@ -144,10 +201,63 @@ export function createEnumerator(
     case 'github':
       return new GitHubEnumerator(token, options);
     case 'gitlab':
-      return new GitLabEnumerator();
+      return new GitLabEnumerator(token);
     case 'bitbucket':
-      return new BitbucketEnumerator();
+      return new BitbucketEnumerator(token);
     case 'azure':
-      return new AzureDevOpsEnumerator();
+      return new AzureDevOpsEnumerator(token, scope.organization, {
+        baseUrl: options.baseUrl,
+        fetch: options.fetch ?? options.request?.fetch,
+      });
   }
+}
+
+export function createSession(
+  credentials: ScmCredentials,
+  options: CreateEnumeratorOptions = {}
+): ScmSession {
+  switch (credentials.provider) {
+    case 'github':
+      return {
+        credentials,
+        enumerator: new GitHubEnumerator(credentials.token, {
+          baseUrl: options.baseUrl,
+          request:
+            options.request ??
+            (options.fetch ? { fetch: options.fetch } : undefined),
+        }),
+      };
+    case 'azure':
+      return {
+        credentials,
+        enumerator: new AzureDevOpsEnumerator(
+          credentials.token,
+          credentials.organization,
+          {
+            baseUrl: options.baseUrl,
+            fetch: options.fetch ?? options.request?.fetch,
+          }
+        ),
+      };
+    case 'gitlab':
+      return {
+        credentials,
+        enumerator: new GitLabEnumerator(credentials.token),
+      };
+    case 'bitbucket':
+      return {
+        credentials,
+        enumerator: new BitbucketEnumerator(credentials.token),
+      };
+  }
+}
+
+export const AZURE_SIZING_UNAVAILABLE =
+  'Azure DevOps sizing is not implemented yet; use --check-auth.';
+
+export function assertSizingSupported(provider: ScmCredentials['provider']): void {
+  if (provider === 'github' || provider === 'azure') return;
+  throw new Error(
+    `${provider} support is planned for v2; not implemented yet.`
+  );
 }

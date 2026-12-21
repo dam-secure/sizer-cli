@@ -10,10 +10,12 @@
  */
 
 import { preflight } from '../preflight.js';
+import { resolveCredentials } from '../scm/credentials.js';
 import {
-  DEFAULT_SCOPE_NOTICE,
-  createEnumerator,
-  resolveScope,
+  assertSizingSupported,
+  createSession,
+  defaultScopeNotice,
+  resolveScopeForProvider,
 } from '../scm/factory.js';
 import { defaultIncluded, type RepoListing } from '../scm/types.js';
 import { writeListCsv, type RepoListRow } from '../reporting/csv.js';
@@ -22,6 +24,7 @@ import { parseIgnoredRepos, parseRepoList, selectListRows } from '../filtering/r
 export interface ListCommandOptions {
   scope?: string;
   token?: string;
+  provider?: string;
   /** Comma-separated owner/repo allow-list. */
   repos?: string;
   /** Comma-separated owner/repo names to omit from the list. */
@@ -55,13 +58,24 @@ export function listingToRow(repo: RepoListing): RepoListRow {
 export async function runListCommand(
   options: ListCommandOptions
 ): Promise<ListCommandResult> {
-  const { token } = await preflight({ tokenFlag: options.token });
-  const { scope, usedDefault } = resolveScope(options.scope);
-  if (usedDefault && !options.quiet) process.stderr.write(DEFAULT_SCOPE_NOTICE);
+  await preflight({ tokenFlag: options.token });
+  const credentials = resolveCredentials({
+    providerFlag: options.provider,
+    tokenFlag: options.token,
+    env: process.env,
+  });
+  assertSizingSupported(credentials.provider);
+  const { scope, usedDefault } = resolveScopeForProvider(
+    options.scope,
+    credentials
+  );
+  if (usedDefault && !options.quiet) {
+    process.stderr.write(defaultScopeNotice(credentials.provider));
+  }
   if (!options.quiet) {
     process.stderr.write('[sizer] enumerating repositories...\n');
   }
-  const enumerator = createEnumerator(scope, token);
+  const { enumerator } = createSession(credentials);
 
   const repos = await enumerator.enumerate(scope, {
     // Default to enumerating everything; the CSV's `included=` column

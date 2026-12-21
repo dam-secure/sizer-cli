@@ -32,6 +32,7 @@ import {
   type PrGraphRepo,
 } from '../graph/prGraph.js';
 import { preflight } from '../preflight.js';
+import { resolveCredentials } from '../scm/credentials.js';
 import {
   createStderrReporter,
   QUIET_REPORTER,
@@ -44,9 +45,10 @@ import {
   type AuthorSizedRow,
 } from '../reporting/authors.js';
 import {
-  DEFAULT_SCOPE_NOTICE,
-  createEnumerator,
-  resolveScope,
+  assertSizingSupported,
+  createSession,
+  defaultScopeNotice,
+  resolveScopeForProvider,
 } from '../scm/factory.js';
 import { isPullRequestListCapable, type ScmEnumerator } from '../scm/types.js';
 import { listingToRow } from './list.js';
@@ -57,6 +59,7 @@ const DEFAULT_CONCURRENCY = 5;
 export interface AuthorsCommandOptions {
   scope?: string;
   token?: string;
+  provider?: string;
   /** Path to write the report (CSV/table). */
   output?: string;
   /** Path to write the raw PR knowledge graph JSON after a live fetch. */
@@ -113,7 +116,7 @@ async function runFromGraph(
     }
   }
 
-  const format = options.format ?? defaultFormatFor(options.output);
+  const format = options.format ?? 'csv';
   const result = await finalise(rows, format, options);
   return { ...result, graph };
 }
@@ -123,19 +126,29 @@ async function runLiveFetch(
 ): Promise<AuthorsCommandResult> {
   const includeRepos = parseRepoList(options.repos, '--repos');
   const ignoredRepos = parseIgnoredRepos(options.ignoreRepos);
-  const { token } = await preflight({ tokenFlag: options.token });
+  await preflight({ tokenFlag: options.token });
+  const credentials = resolveCredentials({
+    providerFlag: options.provider,
+    tokenFlag: options.token,
+    env: process.env,
+  });
+  assertSizingSupported(credentials.provider);
 
-  const { scope, usedDefault } = resolveScope(options.scope);
-  if (usedDefault && !options.quiet) process.stderr.write(DEFAULT_SCOPE_NOTICE);
+  const { scope, usedDefault } = resolveScopeForProvider(
+    options.scope,
+    credentials
+  );
+  if (usedDefault && !options.quiet) {
+    process.stderr.write(defaultScopeNotice(credentials.provider));
+  }
   if (!options.quiet) {
     process.stderr.write('[sizer] enumerating repositories...\n');
   }
-  const enumerator = createEnumerator(scope, token);
+  const { enumerator } = createSession(credentials);
 
   if (!isPullRequestListCapable(enumerator)) {
     throw new PullRequestFetchError(
-      `Author sizing requires GitHub pull-request listing. ` +
-        `Check that the PAT has Repository permission "Pull requests: Read-only".`
+      `Author sizing requires pull-request listing for this SCM provider.`
     );
   }
 
@@ -162,7 +175,7 @@ async function runLiveFetch(
     if (options.dump) await writePrGraph(options.dump, emptyGraph);
     const result = await finalise(
       [],
-      options.format ?? defaultFormatFor(options.output),
+      options.format ?? 'csv',
       options
     );
     return { ...result, graph: emptyGraph };
@@ -230,8 +243,9 @@ async function runLiveFetch(
 
   const rows = aggregateAuthors(flattenPullRequests(graph), {
     now: options.now,
+    sizeAvailable: credentials.provider !== 'azure',
   }).map(toAuthorSizedRow);
-  const format = options.format ?? defaultFormatFor(options.output);
+  const format = options.format ?? 'csv';
   const result = await finalise(rows, format, options);
   return { ...result, graph };
 }
@@ -290,11 +304,6 @@ async function finalise(
     if (!output.endsWith('\n')) process.stdout.write('\n');
   }
   return { rows, output };
-}
-
-function defaultFormatFor(outputPath: string | undefined): SizeOutputFormat {
-  if (!outputPath) return 'table';
-  return 'csv';
 }
 
 function warnForUnknownIgnoredRepos(
